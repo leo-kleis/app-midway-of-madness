@@ -9,19 +9,18 @@ use std::path::Path;
 use std::process::{self, Command};
 
 use log::{info, warn};
-use serde::Deserialize;
-use ureq::Agent;
+use ureq::http::header::CONTENT_LENGTH;
+use ureq::{Agent, ResponseExt};
 
 use crate::freshness::USER_AGENT;
 
+const RELEASES_HOST: &str = "github.com";
 // Repositorio publico donde se publican las versiones (dueno/nombre)
 const REPOSITORY: &str = "leo-kleis/app-midway-of-madness";
 // Nombre del ejecutable adjunto a cada version
 const RELEASE_ASSET: &str = "midway_app.exe";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const TAG_PREFIX: char = 'v';
-const HTTP_NOT_FOUND: u16 = 404;
-const API_BODY_LIMIT_BYTES: u64 = 1024 * 1024;
 const EXE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 // Todo ejecutable de Windows empieza con estas dos letras
 const EXE_SIGNATURE: &[u8] = b"MZ";
@@ -36,60 +35,35 @@ const AFTER_UPDATE_FLAG: &str = "--after-update";
 pub struct AvailableUpdate {
     pub version: String,
     download_url: String,
-    size: u64,
 }
 
-#[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    #[serde(default)]
-    assets: Vec<ReleaseAsset>,
-}
-
-#[derive(Deserialize)]
-struct ReleaseAsset {
-    name: String,
-    size: u64,
-    browser_download_url: String,
-}
-
-// La ultima version publicada, si es mas nueva que la que esta corriendo
+// La ultima version publicada, si es mas nueva que la que esta corriendo. Se lee de la pagina
+// publica de versiones, que redirige a la mas reciente: la API de GitHub solo admite 60
+// consultas anonimas por hora por conexion, compartidas con cualquier otro programa del equipo
 pub fn check_latest(agent: &Agent) -> Result<Option<AvailableUpdate>, String> {
-    let url = format!("https://api.github.com/repos/{REPOSITORY}/releases/latest");
-    let mut response = match agent
-        .get(url)
+    let url = format!("https://{RELEASES_HOST}/{REPOSITORY}/releases/latest");
+    let response = agent
+        .head(url)
         .header("User-Agent", USER_AGENT)
-        .header("Accept", "application/vnd.github+json")
         .call()
-    {
-        Ok(response) => response,
-        // Todavia no se publico ninguna version
-        Err(ureq::Error::StatusCode(HTTP_NOT_FOUND)) => return Ok(None),
-        Err(err) => return Err(err.to_string()),
-    };
-    let body = response
-        .body_mut()
-        .with_config()
-        .limit(API_BODY_LIMIT_BYTES)
-        .read_to_string()
         .map_err(|err| err.to_string())?;
-    let release: Release = serde_json::from_str(&body).map_err(|err| err.to_string())?;
+    let latest = response.get_uri();
+    // Sin versiones publicadas la pagina no redirige a ninguna
+    let tag_path = format!("/{REPOSITORY}/releases/tag/");
+    let Some(tag) = latest.path().strip_prefix(&tag_path).filter(|_| latest.host() == Some(RELEASES_HOST))
+    else {
+        return Ok(None);
+    };
 
-    let version = release.tag_name.trim_start_matches(TAG_PREFIX).to_owned();
+    let version = tag.trim_start_matches(TAG_PREFIX).to_owned();
     let is_newer = match (parse_version(&version), parse_version(CURRENT_VERSION)) {
         (Some(latest), Some(current)) => latest > current,
         _ => false,
     };
-    if !is_newer {
-        return Ok(None);
-    }
-    // Solo se acepta el ejecutable adjunto a una version de este repositorio
-    let trusted_prefix = format!("https://github.com/{REPOSITORY}/releases/download/");
-    Ok(release
-        .assets
-        .into_iter()
-        .find(|asset| asset.name == RELEASE_ASSET && asset.browser_download_url.starts_with(&trusted_prefix))
-        .map(|asset| AvailableUpdate { version, download_url: asset.browser_download_url, size: asset.size }))
+    Ok(is_newer.then(|| AvailableUpdate {
+        version,
+        download_url: format!("https://{RELEASES_HOST}/{REPOSITORY}/releases/download/{tag}/{RELEASE_ASSET}"),
+    }))
 }
 
 // "1.2.3" (con o sin sufijo de prelanzamiento o de compilacion) -> (1, 2, 3)
@@ -113,6 +87,11 @@ pub fn install(agent: &Agent, update: &AvailableUpdate) -> Result<(), String> {
         .header("User-Agent", USER_AGENT)
         .call()
         .map_err(|err| err.to_string())?;
+    let declared_size = response
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
     let bytes = response
         .body_mut()
         .with_config()
@@ -120,8 +99,9 @@ pub fn install(agent: &Agent, update: &AvailableUpdate) -> Result<(), String> {
         .read_to_vec()
         .map_err(|err| err.to_string())?;
     // Una descarga cortada o una pagina de error en vez del ejecutable no deben instalarse
-    if bytes.len() as u64 != update.size || !bytes.starts_with(EXE_SIGNATURE) {
-        return Err(format!("descarga incompleta ({} de {} bytes)", bytes.len(), update.size));
+    let truncated = declared_size.is_some_and(|size| size != bytes.len() as u64);
+    if truncated || !bytes.starts_with(EXE_SIGNATURE) {
+        return Err(format!("descarga incompleta o no valida ({} bytes)", bytes.len()));
     }
     fs::write(&incoming, &bytes).map_err(|err| err.to_string())?;
 
