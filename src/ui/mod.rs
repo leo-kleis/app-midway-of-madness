@@ -309,7 +309,7 @@ impl MidwayApp {
             prefs_changed_at: None,
             env,
             update,
-            app_update: spawn_app_update_check(ctx.clone()),
+            app_update: spawn_app_update_check(ctx.clone(), false),
             app_logo: theme::app_logo_texture(ctx),
             gsi_notice,
             dataset,
@@ -375,6 +375,13 @@ impl MidwayApp {
         self.update = UpdateState::Updating(slot);
     }
 
+    // Busqueda de version nueva pedida por el usuario; no interrumpe una busqueda o instalacion
+    pub fn check_app_update(&mut self, ctx: &egui::Context) {
+        if !self.app_update.is_busy() {
+            self.app_update = spawn_app_update_check(ctx.clone(), true);
+        }
+    }
+
     // Descarga e instala la version nueva de la app; al terminar, la app se reinicia sola
     pub fn start_app_update(&mut self, ctx: &egui::Context) {
         let state = std::mem::replace(&mut self.app_update, AppUpdateState::UpToDate);
@@ -389,10 +396,13 @@ impl MidwayApp {
     fn poll_app_update(&mut self, ctx: &egui::Context) {
         let state = std::mem::replace(&mut self.app_update, AppUpdateState::UpToDate);
         self.app_update = match state {
-            AppUpdateState::Checking(slot) => match take(&slot) {
-                Some(Some(update)) => AppUpdateState::Available(update),
-                Some(None) => AppUpdateState::UpToDate,
-                None => AppUpdateState::Checking(slot),
+            AppUpdateState::Checking { slot, manual } => match take(&slot) {
+                Some(Ok(Some(update))) => AppUpdateState::Available(update),
+                Some(Ok(None)) if manual => AppUpdateState::Latest,
+                Some(Err(err)) if manual => AppUpdateState::CheckFailed(err),
+                // Al abrir la app, sin red o sin version nueva no hay nada que avisar
+                Some(_) => AppUpdateState::UpToDate,
+                None => AppUpdateState::Checking { slot, manual },
             },
             AppUpdateState::Installing(update, slot) => match take(&slot) {
                 Some(Ok(())) => {

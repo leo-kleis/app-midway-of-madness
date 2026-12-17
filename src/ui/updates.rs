@@ -29,23 +29,30 @@ pub enum UpdateState {
 
 // Version nueva de la app publicada en GitHub: se avisa y se instala cuando el usuario lo pide
 pub enum AppUpdateState {
-    Checking(JobSlot<Option<AvailableUpdate>>),
+    // `manual`: la pidio el usuario, asi que su resultado se muestra aunque no haya version nueva
+    Checking { slot: JobSlot<Result<Option<AvailableUpdate>, String>>, manual: bool },
     UpToDate,
+    // Respuestas a una busqueda manual
+    Latest,
+    CheckFailed(String),
     Available(AvailableUpdate),
     Installing(AvailableUpdate, JobSlot<Result<(), String>>),
     Failed(AvailableUpdate, String),
 }
 
-pub fn spawn_app_update_check(ctx: egui::Context) -> AppUpdateState {
-    let slot: JobSlot<Option<AvailableUpdate>> = Arc::new(Mutex::new(None));
+impl AppUpdateState {
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Checking { .. } | Self::Installing(..))
+    }
+}
+
+pub fn spawn_app_update_check(ctx: egui::Context, manual: bool) -> AppUpdateState {
+    let slot: JobSlot<Result<Option<AvailableUpdate>, String>> = Arc::new(Mutex::new(None));
     let out = Arc::clone(&slot);
     thread::spawn(move || {
-        // Sin red o sin versiones publicadas no hay nada que avisar
         let latest = check_latest(&http_agent())
-            .inspect_err(|err| warn!("No se pudo revisar si hay una version nueva de la app: {err}"))
-            .ok()
-            .flatten();
-        if let Some(update) = &latest {
+            .inspect_err(|err| warn!("No se pudo revisar si hay una version nueva de la app: {err}"));
+        if let Ok(Some(update)) = &latest {
             info!("Hay una version nueva de la app: {}", update.version);
         }
         if let Ok(mut guard) = out.lock() {
@@ -53,7 +60,7 @@ pub fn spawn_app_update_check(ctx: egui::Context) -> AppUpdateState {
         }
         ctx.request_repaint();
     });
-    AppUpdateState::Checking(slot)
+    AppUpdateState::Checking { slot, manual }
 }
 
 pub fn spawn_app_update_install(update: AvailableUpdate, ctx: egui::Context) -> AppUpdateState {

@@ -20,6 +20,7 @@ use crate::updater::CURRENT_VERSION;
 use crate::ui::{CatalogTab, GsiNotice, ItemListLayout, MainView, MidwayApp, OVERLAY_OPACITY_RANGE};
 
 const APP_LOGO_SIZE: f32 = 24.0;
+const STATUS_BAR_ROOMY_W: f32 = 1200.0;
 const HERO_CARD_MIN_W: f32 = 96.0;
 const HERO_CARD_MAX_W: f32 = 150.0;
 const HERO_PORTRAIT_RATIO: f32 = 9.0 / 16.0;
@@ -145,6 +146,8 @@ enum NoticeAction {
     InstallGsi,
     DismissGsi,
     InstallAppUpdate,
+    CheckAppUpdate,
+    DismissAppUpdate,
 }
 
 // Avisos bajo la barra superior: version nueva de la app, datos nuevos de Dota y la integracion GSI
@@ -190,7 +193,17 @@ fn render_notices(app: &mut MidwayApp, ui: &mut egui::Ui) {
             ),
             (!in_match).then_some((tr("Reintentar", "Retry"), NoticeAction::InstallAppUpdate)),
         )),
-        AppUpdateState::Checking(_) | AppUpdateState::UpToDate => None,
+        AppUpdateState::Latest => Some((
+            NoticeTone::Success,
+            trf!("Ya tienes la última versión de la app ({}).", "You already have the latest version of the app ({}).", CURRENT_VERSION),
+            Some((tr("Cerrar aviso", "Dismiss"), NoticeAction::DismissAppUpdate)),
+        )),
+        AppUpdateState::CheckFailed(err) => Some((
+            NoticeTone::Error,
+            trf!("No se pudo buscar una versión nueva de la app: {}", "Could not check for a new version of the app: {}", err),
+            Some((tr("Reintentar", "Retry"), NoticeAction::CheckAppUpdate)),
+        )),
+        AppUpdateState::Checking { .. } | AppUpdateState::UpToDate => None,
     };
     let update_notice = match &app.update {
         // Solo queda en este estado durante una partida: la actualizacion arranca sola al terminar
@@ -291,6 +304,8 @@ fn render_notices(app: &mut MidwayApp, ui: &mut egui::Ui) {
         NoticeAction::InstallGsi => app.install_gsi(),
         NoticeAction::DismissGsi => app.gsi_notice = GsiNotice::Hidden,
         NoticeAction::InstallAppUpdate => app.start_app_update(&ctx),
+        NoticeAction::CheckAppUpdate => app.check_app_update(&ctx),
+        NoticeAction::DismissAppUpdate => app.app_update = AppUpdateState::UpToDate,
         NoticeAction::None => {}
     }
 }
@@ -304,8 +319,12 @@ fn render_status_bar(app: &mut MidwayApp, ui: &mut egui::Ui) {
         )
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(theme::caption(tr("F6 muestra u oculta el overlay", "F6 shows or hides the overlay")));
-                ui.add_space(space::S4);
+                // El boton de la barra superior ya nombra F6: en ventanas angostas esta pista cede
+                // su lugar a los controles de la derecha
+                if ui.available_width() >= STATUS_BAR_ROOMY_W {
+                    ui.label(theme::caption(tr("F6 muestra u oculta el overlay", "F6 shows or hides the overlay")));
+                    ui.add_space(space::S4);
+                }
                 let clicks = if app.overlay_click_through {
                     tr("F7: los clics pasan al juego", "F7: clicks go to the game")
                 } else {
@@ -339,6 +358,18 @@ fn render_status_bar(app: &mut MidwayApp, ui: &mut egui::Ui) {
                         app.set_language(language);
                     }
                     ui.label(theme::caption(tr("Idioma", "Language")));
+
+                    ui.add_space(space::S4);
+                    let checking = matches!(app.app_update, AppUpdateState::Checking { manual: true, .. });
+                    let label = if checking {
+                        tr("Buscando…", "Checking…")
+                    } else {
+                        tr("Buscar actualizaciones", "Check for updates")
+                    };
+                    if ui.add_enabled(!app.app_update.is_busy(), egui::Button::new(label).small()).clicked() {
+                        app.check_app_update(ui.ctx());
+                    }
+                    ui.label(theme::caption(trf!("Versión {}", "Version {}", CURRENT_VERSION)));
 
                     if !app.pinned_items.is_empty() {
                         ui.add_space(space::S4);

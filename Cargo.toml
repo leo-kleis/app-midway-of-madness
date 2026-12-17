@@ -1,6 +1,6 @@
 [package]
 name = "midway_overlay"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "Unofficial overlay and compendium for the Midway of Madness event mode of Dota 2"
 license = "PolyForm-Noncommercial-1.0.0"
