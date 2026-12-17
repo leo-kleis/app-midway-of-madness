@@ -1,7 +1,7 @@
 //! Tokens de diseño del sistema kleis (Neutral, modo oscuro) traducidos a egui.
 //! El acento único es el oro "antique" del evento; ver `design/brief.md`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Painter, Rect,
@@ -94,6 +94,37 @@ pub fn semibold_family() -> FontFamily {
 pub fn install(ctx: &egui::Context) {
     install_fonts(ctx);
     install_style(ctx);
+}
+
+// Icono propio de la app, incluido en el ejecutable
+const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icon/icon_small.png");
+
+fn app_icon_pixels() -> image::RgbaImage {
+    image::load_from_memory_with_format(APP_ICON_PNG, image::ImageFormat::Png)
+        .expect("el icono incluido en el ejecutable es un PNG valido")
+        .to_rgba8()
+}
+
+// Icono de las ventanas y de la barra de tareas
+pub fn app_icon() -> Arc<egui::IconData> {
+    static ICON: OnceLock<Arc<egui::IconData>> = OnceLock::new();
+    Arc::clone(ICON.get_or_init(|| {
+        let pixels = app_icon_pixels();
+        let (width, height) = pixels.dimensions();
+        Arc::new(egui::IconData { rgba: pixels.into_raw(), width, height })
+    }))
+}
+
+// El mismo icono como textura para la interfaz; con mipmaps para que se vea nitido en chico
+pub fn app_logo_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let pixels = app_icon_pixels();
+    let size = [pixels.width() as usize, pixels.height() as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, pixels.as_raw());
+    let options = egui::TextureOptions {
+        mipmap_mode: Some(egui::TextureFilter::Linear),
+        ..egui::TextureOptions::LINEAR
+    };
+    ctx.load_texture("app_logo", image, options)
 }
 
 fn install_fonts(ctx: &egui::Context) {

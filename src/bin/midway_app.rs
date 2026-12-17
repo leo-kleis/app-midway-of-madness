@@ -81,6 +81,7 @@ fn main() -> eframe::Result {
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(WINDOW_TITLE)
+        .with_icon(theme::app_icon())
         .with_inner_size(main_size)
         .with_min_inner_size(MAIN_WINDOW_MIN_SIZE);
     if let Some(pos) = main_pos {
@@ -193,6 +194,7 @@ fn run_error_window(message: String) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(WINDOW_TITLE)
+            .with_icon(theme::app_icon())
             .with_inner_size(ERROR_WINDOW_SIZE)
             .with_resizable(false),
         ..Default::default()

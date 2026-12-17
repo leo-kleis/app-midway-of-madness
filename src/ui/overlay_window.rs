@@ -48,6 +48,7 @@ fn opacity_to_alpha(opacity: f32) -> u8 {
 pub fn render_overlay_viewport(app: &mut MidwayApp, ctx: &egui::Context) {
     let builder = ViewportBuilder::default()
         .with_title(OVERLAY_WINDOW_TITLE)
+        .with_icon(theme::app_icon())
         // El minimo solo rige al redimensionar: un tamano guardado mas chico se corrige aqui
         .with_inner_size([
             app.overlay_spawn.width.max(OVERLAY_MIN_SIZE.x),

@@ -76,7 +76,8 @@ equipo, en `%LOCALAPPDATA%\MidwayOfMadness`.
 
 ## Compilar desde el código
 
-Requiere [Rust](https://www.rust-lang.org/) estable reciente en Windows.
+Requiere [Rust](https://www.rust-lang.org/) estable reciente en Windows con las herramientas de
+compilación de MSVC y el Windows SDK (su `rc.exe` incluye el icono en el ejecutable).
 
 ```powershell
 cargo build --release

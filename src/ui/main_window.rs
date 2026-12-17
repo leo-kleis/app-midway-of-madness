@@ -19,6 +19,7 @@ use crate::ui::updates::{AppUpdateState, UpdateState};
 use crate::updater::CURRENT_VERSION;
 use crate::ui::{CatalogTab, GsiNotice, ItemListLayout, MainView, MidwayApp, OVERLAY_OPACITY_RANGE};
 
+const APP_LOGO_SIZE: f32 = 24.0;
 const HERO_CARD_MIN_W: f32 = 96.0;
 const HERO_CARD_MAX_W: f32 = 150.0;
 const HERO_PORTRAIT_RATIO: f32 = 9.0 / 16.0;
@@ -76,6 +77,7 @@ fn render_top_bar(app: &mut MidwayApp, ui: &mut egui::Ui) {
             let wide = ui.available_width() >= TOP_BAR_ONE_ROW_W;
             ui.horizontal(|ui| {
                 ui.set_min_height(size::CONTROL_HEIGHT + space::S1);
+                ui.add(egui::Image::new(&app.app_logo).fit_to_exact_size(egui::Vec2::splat(APP_LOGO_SIZE)));
                 ui.label(theme::h4("Midway of Madness"));
                 ui.add_space(space::S4);
                 segmented(

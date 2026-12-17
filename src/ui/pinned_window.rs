@@ -118,6 +118,7 @@ pub fn render_pinned_windows(app: &mut MidwayApp, ctx: &egui::Context) {
 
         let builder = ViewportBuilder::default()
             .with_title(trf!("Árbol: {}", "Tree: {}", item.name()))
+            .with_icon(theme::app_icon())
             .with_inner_size(requested_size)
             .with_min_inner_size(window_size(canvas, PIN_SCALE_MIN))
             .with_max_inner_size(window_size(canvas, PIN_SCALE_MAX))
