@@ -38,6 +38,7 @@ pub mod color {
     pub const DESTRUCTIVE: Color32 = Color32::from_rgb(0xf2, 0x72, 0x6a);
     pub const DESTRUCTIVE_FOREGROUND: Color32 = Color32::from_rgb(0x1c, 0x07, 0x06);
     pub const INFO: Color32 = Color32::from_rgb(0x55, 0xb3, 0xd6);
+    pub const INFO_FOREGROUND: Color32 = Color32::from_rgb(0x04, 0x12, 0x18);
 
     // Paleta de graficos de Neutral, usada solo para codificar la categoria de item
     pub const CHART_1: Color32 = Color32::from_rgb(0x7a, 0xa4, 0xec);

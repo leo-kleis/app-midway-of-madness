@@ -140,8 +140,19 @@ pub struct CraftTreeNode {
     pub display_name: String,
     pub cost: u32,
     pub owned_in_inventory: bool,
+    // Quedo dentro de un item que ya tienes: se compro y se uso para armarlo
+    pub used_in_owned: bool,
     pub scroll_cost: u32,
     pub children: Vec<CraftTreeNode>,
+}
+
+// Como dibujar en el arbol un item que ya tienes
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnedView {
+    // Solo el item, sin sus componentes: lo que falta comprar se lee de un vistazo
+    Collapsed,
+    // El item con todo su arbol, marcado como usado
+    Expanded,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -317,6 +328,7 @@ pub fn build_craft_tree(
     item_id: &str,
     route_index: usize,
     owned_items: &OwnedItems,
+    owned_view: OwnedView,
 ) -> CraftTreeNode {
     let mut pool = owned_items.clone();
     let mut visiting = BTreeSet::new();
@@ -330,6 +342,7 @@ pub fn build_craft_tree(
     let mut ctx = TreeBuild {
         dataset,
         preferred,
+        owned_view,
         pool: &mut pool,
         visiting: &mut visiting,
     };
@@ -339,6 +352,7 @@ pub fn build_craft_tree(
 struct TreeBuild<'a> {
     dataset: &'a MidwayDataset,
     preferred: Option<Attribute>,
+    owned_view: OwnedView,
     pool: &'a mut OwnedItems,
     visiting: &'a mut BTreeSet<String>,
 }
@@ -354,11 +368,15 @@ fn build_tree_inner(ctx: &mut TreeBuild<'_>, item_id: &str, forced_route: Option
             display_name: item_id.to_string(),
             cost: 0,
             owned_in_inventory: owned_now,
+            used_in_owned: false,
             scroll_cost: 0,
             children: Vec::new(),
         };
     };
 
+    if owned_now && ctx.owned_view == OwnedView::Expanded {
+        return owned_subtree(ctx, item_id, forced_route, false);
+    }
     if owned_now || item.recipes.is_empty() || !ctx.visiting.insert(item_id.to_string()) {
         return CraftTreeNode {
             item_id: item.id.clone(),
@@ -366,6 +384,7 @@ fn build_tree_inner(ctx: &mut TreeBuild<'_>, item_id: &str, forced_route: Option
             display_name: item.name().to_owned(),
             cost: item.computed_total_cost,
             owned_in_inventory: owned_now,
+            used_in_owned: false,
             scroll_cost: 0,
             children: Vec::new(),
         };
@@ -373,12 +392,7 @@ fn build_tree_inner(ctx: &mut TreeBuild<'_>, item_id: &str, forced_route: Option
 
     // La raiz respeta la ruta elegida; los subnodos siguen su atributo y, si no lo
     // tienen, la ruta mas barata (la misma que se cobra en el costo restante)
-    let preferred_idx = ctx.preferred.and_then(|attribute| {
-        item.recipes
-            .iter()
-            .position(|r| route_attribute(dataset, r) == Some(attribute))
-    });
-    let chosen_idx = match forced_route.filter(|&i| i < item.recipes.len()).or(preferred_idx) {
+    let chosen_idx = match set_route(ctx, item, forced_route) {
         Some(idx) => idx,
         None => cheapest_route(dataset, item, ctx.pool, ctx.visiting).map_or(0, |r| r.index),
     };
@@ -389,12 +403,10 @@ fn build_tree_inner(ctx: &mut TreeBuild<'_>, item_id: &str, forced_route: Option
         .components
         .iter()
         .zip(owned)
-        .map(|(comp, owned)| {
-            if owned {
-                owned_leaf(dataset, comp)
-            } else {
-                build_tree_inner(ctx, comp, None)
-            }
+        .map(|(comp, owned)| match (owned, ctx.owned_view) {
+            (true, OwnedView::Expanded) => owned_subtree(ctx, comp, None, false),
+            (true, OwnedView::Collapsed) => owned_leaf(dataset, comp),
+            (false, _) => build_tree_inner(ctx, comp, None),
         })
         .collect();
 
@@ -406,9 +418,137 @@ fn build_tree_inner(ctx: &mut TreeBuild<'_>, item_id: &str, forced_route: Option
         display_name: item.name().to_owned(),
         cost: route.total_cost,
         owned_in_inventory: false,
+        used_in_owned: false,
         scroll_cost: route.scroll_cost,
         children,
     }
+}
+
+// Ruta que fija la eleccion del usuario o el atributo heredado, si alguna aplica
+fn set_route(ctx: &TreeBuild<'_>, item: &ItemEntry, forced_route: Option<usize>) -> Option<usize> {
+    let preferred_idx = ctx.preferred.and_then(|attribute| {
+        item.recipes
+            .iter()
+            .position(|r| route_attribute(ctx.dataset, r) == Some(attribute))
+    });
+    forced_route.filter(|&i| i < item.recipes.len()).or(preferred_idx)
+}
+
+// Arbol completo de un item que ya tienes. Sus componentes no estan en el inventario: quedaron
+// dentro de el, asi que no gastan nada de lo que tienes suelto
+fn owned_subtree(ctx: &mut TreeBuild<'_>, item_id: &str, forced_route: Option<usize>, used: bool) -> CraftTreeNode {
+    let dataset = ctx.dataset;
+    let mut node = owned_leaf(dataset, item_id);
+    node.owned_in_inventory = !used;
+    node.used_in_owned = used;
+    let Some(item) = dataset.items.get(item_id) else {
+        return node;
+    };
+    if item.recipes.is_empty() || !ctx.visiting.insert(item_id.to_string()) {
+        return node;
+    }
+
+    // Sin ruta elegida ni atributo heredado, la mas barata
+    let chosen_idx = set_route(ctx, item, forced_route).unwrap_or_else(|| {
+        (0..item.recipes.len()).min_by_key(|&i| item.recipes[i].total_cost).unwrap_or(0)
+    });
+    let route = &item.recipes[chosen_idx];
+    node.children = route
+        .components
+        .iter()
+        .map(|comp| owned_subtree(ctx, comp, None, true))
+        .collect();
+    ctx.visiting.remove(item_id);
+
+    node.icon_path = route.icon_path.clone();
+    node.scroll_cost = route.scroll_cost;
+    node
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildItemState {
+    // Esta en el inventario
+    Owned,
+    // Ya se armo y quedo dentro de otro item que tienes
+    Used,
+    Pending,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BuildItemProgress {
+    pub state: BuildItemState,
+    pub remaining_gold: u32,
+}
+
+// Lo que falta de la build de un heroe segun el inventario
+#[derive(Debug, Clone, Default)]
+pub struct BuildPlan {
+    // Por comprar: los items de la build que faltan y los componentes que les faltan
+    pub to_buy: BTreeSet<String>,
+    // Estado de cada item de la build, en su orden
+    pub items: Vec<BuildItemProgress>,
+}
+
+// `build` son los items en orden con su ruta. Cada uno se mide contra todo el inventario, igual
+// que el progreso que muestra el resto de la app: en una build por pasos (Botas, Botas Arcanas,
+// Grebas) las Botas que tienes cuentan para ellas mismas y para lo que se arma con ellas
+pub fn plan_build<'a>(
+    dataset: &MidwayDataset,
+    build: impl IntoIterator<Item = (&'a str, usize)>,
+    owned_items: &OwnedItems,
+    used_items: &BTreeSet<String>,
+) -> BuildPlan {
+    let mut plan = BuildPlan::default();
+    for (item_id, route_index) in build {
+        let progress = if owned_items.get(item_id).is_some_and(|count| *count > 0) {
+            BuildItemProgress { state: BuildItemState::Owned, remaining_gold: 0 }
+        } else if used_items.contains(item_id) {
+            BuildItemProgress { state: BuildItemState::Used, remaining_gold: 0 }
+        } else {
+            let tree = build_craft_tree(dataset, item_id, route_index, owned_items, OwnedView::Collapsed);
+            let remaining_gold = collect_missing(&tree, &mut plan.to_buy);
+            BuildItemProgress { state: BuildItemState::Pending, remaining_gold }
+        };
+        plan.items.push(progress);
+    }
+    plan
+}
+
+// Anota lo que falta de un arbol y devuelve el oro que cuesta: las hojas se compran y cada
+// item armado suma su receta
+fn collect_missing(node: &CraftTreeNode, to_buy: &mut BTreeSet<String>) -> u32 {
+    if node.owned_in_inventory {
+        return 0;
+    }
+    to_buy.insert(node.item_id.clone());
+    if node.children.is_empty() {
+        return node.cost;
+    }
+    node.children
+        .iter()
+        .fold(node.scroll_cost, |gold, child| gold.saturating_add(collect_missing(child, to_buy)))
+}
+
+// Items que quedaron dentro de los que tienes: los componentes de cada item armado. Si un item
+// tiene rutas alternativas no se sabe cual se uso: solo cuentan los componentes comunes a todas
+pub fn items_used_in_owned(dataset: &MidwayDataset, owned_items: &OwnedItems) -> BTreeSet<String> {
+    let mut used = BTreeSet::new();
+    let mut pending: Vec<String> = owned_items
+        .iter()
+        .filter(|(_, count)| **count > 0)
+        .map(|(id, _)| id.clone())
+        .collect();
+    while let Some(id) = pending.pop() {
+        let Some((first, others)) = dataset.items.get(&id).and_then(|item| item.recipes.split_first()) else {
+            continue;
+        };
+        for comp in &first.components {
+            if others.iter().all(|route| route.components.contains(comp)) && used.insert(comp.clone()) {
+                pending.push(comp.clone());
+            }
+        }
+    }
+    used
 }
 
 fn owned_leaf(dataset: &MidwayDataset, item_id: &str) -> CraftTreeNode {
@@ -419,6 +559,7 @@ fn owned_leaf(dataset: &MidwayDataset, item_id: &str) -> CraftTreeNode {
         display_name: item.map_or_else(|| item_id.to_string(), |i| i.name().to_owned()),
         cost: item.map_or(0, |i| i.computed_total_cost),
         owned_in_inventory: true,
+        used_in_owned: false,
         scroll_cost: 0,
         children: Vec::new(),
     }

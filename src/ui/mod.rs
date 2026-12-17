@@ -1,3 +1,4 @@
+pub mod builds;
 pub mod craft_tree;
 pub mod detail;
 pub mod icons;
@@ -14,7 +15,7 @@ pub mod theme;
 pub mod updates;
 pub mod widgets;
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,13 +33,16 @@ use crate::shop::{
     spawn_shop_watcher,
 };
 use crate::setup::{
-    AppConfig, ChecklistPrefs, Language, PinnedPref, UiPrefs, WindowGeometry, install_gsi_config,
+    AppConfig, BuildItem, ChecklistPrefs, Language, PinnedPref, UiPrefs, WindowGeometry, install_gsi_config,
     is_gsi_installed,
 };
 use crate::ui::overlay_window::{OVERLAY_DEFAULT_GEOMETRY, OVERLAY_WINDOW_TITLE};
 use crate::ui::pinned_window::PINNED_TITLE_PREFIXES;
 use crate::ui::shop_window::{SHOP_WINDOW_TITLE, render_shop_overlay};
-use crate::tree::{CraftProgress, evaluate_all_progress, find_hero_by_internal_name, hero_reachable_items};
+use crate::tree::{
+    BuildPlan, CraftProgress, evaluate_all_progress, find_hero_by_internal_name, hero_reachable_items,
+    items_used_in_owned, plan_build,
+};
 use crate::ui::checklist::UnknownSouvenir;
 use crate::ui::icons::IconCache;
 use crate::ui::pinned_window::PinnedItemWindow;
@@ -68,6 +72,7 @@ pub enum CatalogTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainView {
     Catalog,
+    Builds,
     Matches,
     Checklist,
 }
@@ -150,6 +155,13 @@ pub struct MidwayApp {
 
     // Progreso de crafteo de cada item segun el inventario actual
     pub progress: HashMap<String, CraftProgress>,
+    // Componentes que quedaron dentro de los items armados que tienes
+    pub used_items: BTreeSet<String>,
+    // Build de cada heroe y lo que falta de la del heroe que se esta jugando
+    pub builds: BTreeMap<String, Vec<BuildItem>>,
+    pub build_plan: BuildPlan,
+    build_plan_hero: Option<String>,
+    build_plan_stale: bool,
 
     // Estado de la ventana principal
     pub selected_hero_id: Option<String>,
@@ -157,6 +169,7 @@ pub struct MidwayApp {
     pub selected_route_index: usize,
     pub hero_search: String,
     pub item_search: String,
+    pub build_search: String,
     pub main_list_layout: ItemListLayout,
     pub catalog_tab: CatalogTab,
     pub main_view: MainView,
@@ -321,11 +334,17 @@ impl MidwayApp {
             hotkey_status: hotkeys.status,
             _hotkey_manager: hotkeys.manager,
             progress,
+            used_items: BTreeSet::new(),
+            builds: prefs.builds.clone(),
+            build_plan: BuildPlan::default(),
+            build_plan_hero: None,
+            build_plan_stale: true,
             selected_hero_id: first_hero.clone(),
             selected_item_id: first_item.clone(),
             selected_route_index: 0,
             hero_search: String::new(),
             item_search: String::new(),
+            build_search: String::new(),
             main_list_layout: layout_of(prefs.main_list_grid),
             catalog_tab: CatalogTab::Items,
             main_view: MainView::Catalog,
@@ -475,6 +494,14 @@ impl MidwayApp {
         self.pinned_items.retain(|p| items.contains_key(&p.item_id));
 
         self.progress = evaluate_all_progress(&self.dataset, &self.gsi_snapshot.owned_items);
+        self.used_items = items_used_in_owned(&self.dataset, &self.gsi_snapshot.owned_items);
+        // Las builds pierden lo que el dataset nuevo ya no trae
+        let dataset = &self.dataset;
+        self.builds.retain(|hero_id, build| {
+            build.retain(|entry| dataset.items.contains_key(&entry.item_id));
+            dataset.heroes.contains_key(hero_id) && !build.is_empty()
+        });
+        self.build_plan_stale = true;
         self.cached_reachable_main = self
             .selected_hero_id
             .as_deref()
@@ -509,7 +536,49 @@ impl MidwayApp {
                 })
                 .collect(),
             checklist: self.checklist.clone(),
+            builds: self.builds.clone(),
         }
+    }
+
+    pub fn build_of(&self, hero_id: &str) -> &[BuildItem] {
+        self.builds.get(hero_id).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn add_to_build(&mut self, hero_id: &str, item_id: String, route_index: usize) {
+        self.builds
+            .entry(hero_id.to_owned())
+            .or_default()
+            .push(BuildItem { item_id, route_index });
+        self.build_plan_stale = true;
+    }
+
+    // Aplica un cambio a la build de un heroe; una build vacia no se guarda
+    pub fn edit_build(&mut self, hero_id: &str, edit: impl FnOnce(&mut Vec<BuildItem>)) {
+        if let Some(build) = self.builds.get_mut(hero_id) {
+            edit(build);
+            if build.is_empty() {
+                self.builds.remove(hero_id);
+            }
+            self.build_plan_stale = true;
+        }
+    }
+
+    // Lo que falta de la build del heroe del overlay: se recalcula cuando cambia el heroe, la
+    // build o el inventario
+    fn refresh_build_plan(&mut self) {
+        let hero = self.effective_overlay_hero_id().map(str::to_owned);
+        if !self.build_plan_stale && hero == self.build_plan_hero {
+            return;
+        }
+        let build = hero.as_deref().map_or(&[][..], |id| self.build_of(id));
+        self.build_plan = plan_build(
+            &self.dataset,
+            build.iter().map(|entry| (entry.item_id.as_str(), entry.route_index)),
+            &self.gsi_snapshot.owned_items,
+            &self.used_items,
+        );
+        self.build_plan_hero = hero;
+        self.build_plan_stale = false;
     }
 
     // Guarda las preferencias un momento despues del ultimo cambio
@@ -692,6 +761,8 @@ impl MidwayApp {
             self.gsi_stale = stale;
             if previous_owned != self.gsi_snapshot.owned_items {
                 self.progress = evaluate_all_progress(&self.dataset, &self.gsi_snapshot.owned_items);
+                self.used_items = items_used_in_owned(&self.dataset, &self.gsi_snapshot.owned_items);
+                self.build_plan_stale = true;
             }
         }
 
@@ -742,6 +813,7 @@ impl MidwayApp {
         );
         self.apply_hotkeys(ctx);
         self.ensure_reachable_caches();
+        self.refresh_build_plan();
         self.persist_prefs(ctx);
 
         // El overlay, los arboles fijados y la tienda nacen en la pasada de interfaz. Minimizada

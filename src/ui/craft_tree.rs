@@ -2,11 +2,14 @@
 //! unidos por conectores. La ventana fijada usa la medida completa; el panel de detalle
 //! usa una medida compacta que se ajusta a su ancho.
 
+use std::collections::BTreeSet;
+
 use eframe::egui::{self, Align2, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::models::MidwayDataset;
 use crate::i18n::tr;
 use crate::tree::CraftTreeNode;
+use crate::ui::item_list::BUILD_MARK_WORD;
 use crate::ui::icons::{IconCache, IconFrame, paint_framed_icon};
 use crate::ui::theme::{self, RADIUS_SM, color, size};
 use crate::ui::widgets::{decorate_interactive, paint_truncated};
@@ -111,12 +114,17 @@ impl TreeGeometry {
 #[derive(Debug, Clone, Copy)]
 enum NodeKind<'a> {
     Item(&'a CraftTreeNode),
-    RecipeScroll { cost: u32 },
+    // `buy`: es la receta de un item de la build que falta
+    RecipeScroll { cost: u32, used: bool, buy: bool },
 }
 
 impl NodeKind<'_> {
+    // Lo tienes o quedo dentro de un item que tienes: en ambos casos ya esta comprado
     fn owned(&self) -> bool {
-        matches!(self, NodeKind::Item(n) if n.owned_in_inventory)
+        match self {
+            NodeKind::Item(node) => node.owned_in_inventory || node.used_in_owned,
+            NodeKind::RecipeScroll { used, .. } => *used,
+        }
     }
 }
 
@@ -125,16 +133,14 @@ fn children_of<'a>(kind: &NodeKind<'a>) -> Vec<NodeKind<'a>> {
         NodeKind::RecipeScroll { .. } => Vec::new(),
         NodeKind::Item(node) => {
             let mut children: Vec<NodeKind<'a>> = node.children.iter().map(NodeKind::Item).collect();
-            if has_pending_recipe(node) {
-                children.push(NodeKind::RecipeScroll { cost: node.scroll_cost });
+            let bought = node.owned_in_inventory || node.used_in_owned;
+            // La receta de un item ya armado solo se dibuja cuando se ve su arbol
+            if node.scroll_cost > 0 && (!bought || !node.children.is_empty()) {
+                children.push(NodeKind::RecipeScroll { cost: node.scroll_cost, used: bought, buy: false });
             }
             children
         }
     }
-}
-
-fn has_pending_recipe(node: &CraftTreeNode) -> bool {
-    node.scroll_cost > 0 && !node.owned_in_inventory
 }
 
 fn leaf_count(kind: &NodeKind<'_>) -> usize {
@@ -146,9 +152,17 @@ fn leaf_count(kind: &NodeKind<'_>) -> usize {
     }
 }
 
-pub struct TreeRenderOptions {
+pub struct TreeRenderOptions<'a> {
     pub interactive: bool,
     pub root_unbuildable: bool,
+    // Items de la build que faltan: sus nodos llevan la marca azul
+    pub to_buy: Option<&'a BTreeSet<String>>,
+}
+
+impl TreeRenderOptions<'_> {
+    fn is_to_buy(&self, item_id: &str) -> bool {
+        self.to_buy.is_some_and(|items| items.contains(item_id))
+    }
 }
 
 pub fn measure_tree_canvas_size(root: &CraftTreeNode, geometry: &TreeGeometry) -> Vec2 {
@@ -232,7 +246,7 @@ struct GraphicCtx<'u, 'd> {
     ui: &'u mut egui::Ui,
     dataset: &'d MidwayDataset,
     icons: &'u mut IconCache,
-    options: &'u TreeRenderOptions,
+    options: &'u TreeRenderOptions<'u>,
     geometry: &'u TreeGeometry,
     clicked: Option<String>,
     node_seq: usize,
@@ -245,7 +259,15 @@ impl GraphicCtx<'_, '_> {
         let icon_rect = Rect::from_center_size(Pos2::new(center_x, top_y + icon_size.y * 0.5), icon_size);
         let node_bottom = top_y + icon_size.y + geo.plate_h;
 
-        let children = children_of(&kind);
+        // La receta de un item de la build que falta tambien hay que comprarla
+        let parent_to_buy = self.is_marked(&kind);
+        let children: Vec<NodeKind<'_>> = children_of(&kind)
+            .into_iter()
+            .map(|child| match child {
+                NodeKind::RecipeScroll { cost, used, .. } => NodeKind::RecipeScroll { cost, used, buy: parent_to_buy && !used },
+                item => item,
+            })
+            .collect();
         if !children.is_empty() {
             let widths: Vec<f32> = children.iter().map(|c| subtree_width(c, &geo)).collect();
             let total: f32 = widths.iter().sum::<f32>() + geo.gap_x * (children.len() - 1) as f32;
@@ -285,23 +307,50 @@ impl GraphicCtx<'_, '_> {
         self.node(kind, icon_rect, depth);
     }
 
+    // El nodo falta y es parte de la build del heroe
+    fn is_marked(&self, kind: &NodeKind<'_>) -> bool {
+        match kind {
+            NodeKind::Item(node) => {
+                !node.owned_in_inventory && !node.used_in_owned && self.options.is_to_buy(&node.item_id)
+            }
+            NodeKind::RecipeScroll { buy, .. } => *buy,
+        }
+    }
+
     fn node(&mut self, kind: NodeKind<'_>, icon_rect: Rect, depth: usize) {
         let geo = *self.geometry;
+        let marked = self.is_marked(&kind);
         let egui_ctx = self.ui.ctx().clone();
         let (title, sub, sub_color, sub_font, frame, icon_path) = match kind {
-            NodeKind::RecipeScroll { cost } => (
+            NodeKind::RecipeScroll { cost, used, buy } => (
                 tr("Receta", "Recipe").to_owned(),
-                theme::format_gold(cost),
-                color::FOREGROUND,
-                theme::mono_font(geo.text_size),
-                IconFrame::new(color::BORDER),
+                if used { tr("Usada", "Used").to_owned() } else { theme::format_gold(cost) },
+                if used {
+                    color::SUCCESS
+                } else if buy {
+                    color::INFO
+                } else {
+                    color::FOREGROUND
+                },
+                if used { theme::semibold_font(geo.text_size) } else { theme::mono_font(geo.text_size) },
+                if used {
+                    IconFrame::new(color::SUCCESS).width(2.0)
+                } else if buy {
+                    IconFrame::new(color::INFO).width(2.0)
+                } else {
+                    IconFrame::new(color::BORDER)
+                },
                 self.dataset.recipe_icon_path.as_deref(),
             ),
             NodeKind::Item(node) => {
                 let entry = self.dataset.items.get(&node.item_id);
-                let owned = node.owned_in_inventory;
+                let owned = node.owned_in_inventory || node.used_in_owned;
+                let owned_word = if node.used_in_owned { tr("Usado", "Used") } else { tr("Tienes", "Owned") };
+                let buy = !owned && self.options.is_to_buy(&node.item_id);
                 let frame = if owned {
                     IconFrame::new(color::SUCCESS).width(2.0)
+                } else if buy {
+                    IconFrame::new(color::INFO).width(2.0)
                 } else if depth == 0 && self.options.root_unbuildable {
                     IconFrame::new(color::DESTRUCTIVE).width(2.0)
                 } else {
@@ -309,8 +358,14 @@ impl GraphicCtx<'_, '_> {
                 };
                 (
                     node.display_name.clone(),
-                    if owned { tr("Tienes", "Owned").to_owned() } else { theme::format_gold(node.cost) },
-                    if owned { color::SUCCESS } else { color::FOREGROUND },
+                    if owned { owned_word.to_owned() } else { theme::format_gold(node.cost) },
+                    if owned {
+                        color::SUCCESS
+                    } else if buy {
+                        color::INFO
+                    } else {
+                        color::FOREGROUND
+                    },
                     if owned { theme::semibold_font(geo.text_size) } else { theme::mono_font(geo.text_size) },
                     frame,
                     node.icon_path.as_deref().or(entry.and_then(|e| e.icon_path.as_deref())),
@@ -321,7 +376,7 @@ impl GraphicCtx<'_, '_> {
         let tex = self.icons.get(&egui_ctx, icon_path);
         paint_framed_icon(self.ui.painter(), icon_rect, tex, &title, &frame);
 
-        let tooltip = format!("{title}\n{sub}");
+        let tooltip = if marked { format!("{title}\n{BUILD_MARK_WORD}: {sub}") } else { format!("{title}\n{sub}") };
         let painter = self.ui.painter();
 
         // Placa opaca bajo el icono: el texto nunca queda sobre el juego transparente
@@ -333,6 +388,14 @@ impl GraphicCtx<'_, '_> {
         painter.rect_filled(plate, RADIUS_SM, color::POPOVER);
         painter.rect_stroke(plate, RADIUS_SM, Stroke::new(1.0, color::BORDER), egui::StrokeKind::Inside);
         let text_w = plate.width() - geo.plate_inset;
+        // La marca lleva su palabra junto al oro cuando la placa tiene ancho para las dos
+        let sub = if marked {
+            let with_word = format!("{BUILD_MARK_WORD} {sub}");
+            let fits = painter.layout_no_wrap(with_word.clone(), sub_font.clone(), sub_color).size().x <= text_w;
+            if fits { with_word } else { sub }
+        } else {
+            sub
+        };
         if geo.show_names {
             paint_truncated(
                 painter,

@@ -20,6 +20,7 @@ use midway_overlay::setup::{
 };
 use midway_overlay::ui::shell::AppShell;
 use midway_overlay::ui::{AppEnvironment, HotkeyAction, HotkeySetup, HotkeyStatus, StartParts, theme};
+use midway_overlay::single_instance;
 use midway_overlay::updater::finish_previous_update;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 
@@ -45,6 +46,13 @@ fn main() -> eframe::Result {
     };
     init_logging(Some(&data_root));
     finish_previous_update();
+
+    // Se mantiene tomado hasta que la app se cierra
+    let Some(_instance_lock) = single_instance::acquire(&data_root) else {
+        info!("La app ya esta abierta: se trae su ventana al frente y esta instancia se cierra");
+        single_instance::focus_existing(WINDOW_TITLE);
+        return Ok(());
+    };
 
     let mut config = AppConfig::load(&data_root);
     i18n::set_language(config.language);

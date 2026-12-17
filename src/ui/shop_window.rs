@@ -1,6 +1,8 @@
 //! Paneles sobre la tienda de Midway: bajo cada columna, en que se convierte el item ofrecido y
 //! que falta para armarlo. Aparecen solos mientras la tienda esta abierta y no reciben clics.
 
+use std::collections::BTreeSet;
+
 use eframe::egui::{
     self, Color32, Pos2, Rect, Sense, Shape, Stroke, UiBuilder, Vec2, ViewportBuilder, ViewportId, WindowLevel,
 };
@@ -12,6 +14,8 @@ use crate::tree::{OwnedItems, evaluate_route, is_item_buildable_for_hero};
 use crate::trf;
 use crate::ui::MidwayApp;
 use crate::ui::icons::{IconCache, IconFrame, paint_framed_icon};
+use crate::ui::item_list::BUILD_MARK_WORD;
+use crate::ui::widgets::status_tag;
 use crate::ui::theme::{self, RADIUS, color, size, space};
 
 pub const SHOP_WINDOW_TITLE: &str = "Midway of Madness (tienda)";
@@ -37,6 +41,9 @@ const COMPACT_COMPONENT_ICON: Vec2 = Vec2::new(28.0, 20.0);
 const PANEL_TITLE_H: f32 = 22.0;
 const PANEL_PADDING: f32 = space::S3;
 const OFFER_ICON: Vec2 = Vec2::new(30.0, 22.0);
+// Linea que avisa que el item ofrecido es parte de la build
+const BUILD_LINE_H: f32 = 24.0;
+const BUILD_BORDER: f32 = 2.0;
 
 // Lo que comparten todos los paneles de un frame
 struct PanelContext<'a> {
@@ -44,6 +51,8 @@ struct PanelContext<'a> {
     icons: &'a mut IconCache,
     reading: &'a ShopReading,
     owned: &'a OwnedItems,
+    // Lo que falta de la build del heroe
+    to_buy: &'a BTreeSet<String>,
 }
 
 // Se muestran siempre todas las mejoras: si no caben completas, se compactan
@@ -125,8 +134,8 @@ fn render_shop_panels(app: &mut MidwayApp, ui: &mut egui::Ui, reading: &ShopRead
             .limited_offers
             .iter()
             .map(|id| (id, upgrades_for(app, std::slice::from_ref(id), hero.as_ref())))
-            // Una oferta sin mejoras para el heroe no aporta nada: no se muestra
-            .filter(|(_, upgrades)| !upgrades.is_empty())
+            // Una oferta sin mejoras para el heroe no aporta nada, salvo que sea de su build
+            .filter(|(id, upgrades)| !upgrades.is_empty() || app.build_plan.to_buy.contains(*id))
             .collect();
         if !groups.is_empty() {
             let mut panel = PanelContext {
@@ -134,6 +143,7 @@ fn render_shop_panels(app: &mut MidwayApp, ui: &mut egui::Ui, reading: &ShopRead
                 icons: &mut app.icons,
                 reading,
                 owned: &app.gsi_snapshot.owned_items,
+                to_buy: &app.build_plan.to_buy,
             };
             render_offers_panel(ui, to_rect(layout.offers_panel_area), &mut panel, &groups);
         }
@@ -141,22 +151,25 @@ fn render_shop_panels(app: &mut MidwayApp, ui: &mut egui::Ui, reading: &ShopRead
 
     for (i, offered) in reading.offered.iter().enumerate() {
         let upgrades = upgrades_for(app, std::slice::from_ref(offered), hero.as_ref());
-        // Sin mejoras para el heroe (por ejemplo Aghanim) la columna queda sin panel
-        if upgrades.is_empty() {
+        let in_build = app.build_plan.to_buy.contains(offered);
+        // Sin mejoras para el heroe (por ejemplo Aghanim) la columna queda sin panel, salvo que
+        // el item ofrecido sea de su build
+        if upgrades.is_empty() && !in_build {
             continue;
         }
         let center = layout.column_center(i);
         let area = ScreenBox { x: center - COLUMN_PANEL_W / 2, y: COLUMN_PANEL_TOP, w: COLUMN_PANEL_W, h: COLUMN_PANEL_H };
         let area_rect = to_rect(area);
         let density = Density::for_space(upgrades.len(), area_rect.height());
-        let rect = panel_rect(area_rect, upgrades.len(), density);
+        let rect = panel_rect(area_rect, upgrades.len(), density, in_build);
         let mut panel = PanelContext {
             dataset: &app.dataset,
             icons: &mut app.icons,
             reading,
             owned: &app.gsi_snapshot.owned_items,
+            to_buy: &app.build_plan.to_buy,
         };
-        render_panel(ui, rect, &mut panel, &upgrades, density);
+        render_panel(ui, rect, &mut panel, &upgrades, density, in_build);
     }
 }
 
@@ -189,19 +202,50 @@ fn upgrades_for(app: &MidwayApp, offered: &[String], hero: Option<&crate::models
             upgrades.push(Upgrade { item_id: parent_id.clone(), route_index, remaining_gold: progress.remaining_gold });
         }
     }
-    upgrades.sort_by_key(|u| u.remaining_gold);
+    // Primero lo que es de la build; despues, lo mas cercano
+    upgrades.sort_by_key(|u| (!app.build_plan.to_buy.contains(&u.item_id), u.remaining_gold));
     upgrades
 }
 
 // El panel se apoya en el borde inferior del espacio libre y sube lo que necesita; si hay muchas
-// mejoras puede pasar del espacio libre hacia arriba, porque mostrarlas todas manda. Solo se
-// llama con al menos una mejora
-fn panel_rect(area: Rect, total: usize, density: Density) -> Rect {
-    let height = PANEL_TITLE_H + total as f32 * density.block_height() + PANEL_PADDING * 2.0;
+// mejoras puede pasar del espacio libre hacia arriba, porque mostrarlas todas manda. Se llama
+// con al menos una mejora o con el aviso de la build
+fn panel_rect(area: Rect, total: usize, density: Density, in_build: bool) -> Rect {
+    let title_h = if total > 0 { PANEL_TITLE_H } else { 0.0 };
+    let build_h = if in_build { BUILD_LINE_H } else { 0.0 };
+    let height = build_h + title_h + total as f32 * density.block_height() + PANEL_PADDING * 2.0;
     Rect::from_min_max(Pos2::new(area.left(), area.bottom() - height), area.max)
 }
 
-fn render_panel(ui: &mut egui::Ui, rect: Rect, panel: &mut PanelContext, upgrades: &[Upgrade], density: Density) {
+// Lo tienes: verde. Esta a la venta: dorado. Falta para la build y no esta a la venta: azul
+fn component_border(have: bool, buyable: bool, in_build: bool) -> Color32 {
+    if have {
+        color::SUCCESS
+    } else if buyable {
+        color::PRIMARY
+    } else if in_build {
+        color::INFO
+    } else {
+        color::BORDER
+    }
+}
+
+// Aviso de que el item ofrecido es parte de la build: la palabra y su explicacion
+fn render_build_line(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        status_tag(ui, BUILD_MARK_WORD, color::INFO, color::INFO_FOREGROUND);
+        ui.add(egui::Label::new(theme::caption(tr("Es parte de tu build", "Part of your build"))).truncate());
+    });
+}
+
+fn render_panel(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    panel: &mut PanelContext,
+    upgrades: &[Upgrade],
+    density: Density,
+    in_build: bool,
+) {
     let p = color::POPOVER;
     ui.painter().rect(
         rect,
@@ -213,7 +257,12 @@ fn render_panel(ui: &mut egui::Ui, rect: Rect, panel: &mut PanelContext, upgrade
     let inner = rect.shrink(PANEL_PADDING);
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(space::S2, space::S1);
-        ui.label(theme::caption(tr("Se puede armar", "Can build")));
+        if in_build {
+            render_build_line(ui);
+        }
+        if !upgrades.is_empty() {
+            ui.label(theme::caption(tr("Se puede armar", "Can build")));
+        }
         for upgrade in upgrades {
             match density {
                 Density::Full => render_upgrade(ui, panel, upgrade),
@@ -266,10 +315,13 @@ fn render_offer_header(ui: &mut egui::Ui, panel: &mut PanelContext, offer_id: &s
         paint_framed_icon(ui.painter(), rect, tex, name, &IconFrame::new(color::PRIMARY).width(COMPONENT_BORDER));
         ui.add(egui::Label::new(egui::RichText::new(name).font(theme::semibold_font(size::BODY_SM)).color(color::PRIMARY)).wrap());
     });
+    if panel.to_buy.contains(offer_id) {
+        render_build_line(ui);
+    }
 }
 
 fn render_upgrade(ui: &mut egui::Ui, panel: &mut PanelContext, upgrade: &Upgrade) {
-    let PanelContext { dataset, icons, reading, owned } = panel;
+    let PanelContext { dataset, icons, reading, owned, to_buy } = panel;
     let Some(item) = dataset.items.get(&upgrade.item_id) else {
         return;
     };
@@ -281,7 +333,8 @@ fn render_upgrade(ui: &mut egui::Ui, panel: &mut PanelContext, upgrade: &Upgrade
         // La mejora va sin contorno: el color queda para lo comprable (oro) y lo que tienes (verde)
         let (rect, _) = ui.allocate_exact_size(UPGRADE_ICON, Sense::hover());
         let tex = icons.get(&egui_ctx, item.icon_path.as_deref());
-        paint_framed_icon(ui.painter(), rect, tex, item.name(), &IconFrame::new(color::BORDER).width(0.0));
+        let in_build = to_buy.contains(&upgrade.item_id);
+        paint_framed_icon(ui.painter(), rect, tex, item.name(), &upgrade_frame(in_build));
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             // En el panel angosto de las ofertas los nombres largos pasan a otra linea
@@ -291,7 +344,13 @@ fn render_upgrade(ui: &mut egui::Ui, panel: &mut PanelContext, upgrade: &Upgrade
             } else {
                 trf!("Te faltan {}", "{} missing", theme::format_gold(upgrade.remaining_gold))
             };
-            ui.add(egui::Label::new(theme::caption(status)).wrap());
+            // La palabra de la build va en la misma linea: el alto de cada mejora es fijo
+            ui.horizontal(|ui| {
+                if in_build {
+                    status_tag(ui, BUILD_MARK_WORD, color::INFO, color::INFO_FOREGROUND);
+                }
+                ui.add(egui::Label::new(theme::caption(status)).wrap());
+            });
         });
     });
     ui.horizontal_wrapped(|ui| {
@@ -302,13 +361,7 @@ fn render_upgrade(ui: &mut egui::Ui, panel: &mut PanelContext, upgrade: &Upgrade
         for component in &route.components {
             let have = take_one(&mut owned_pool, component);
             let buyable = !have && take_one(&mut for_sale_pool, component);
-            let border = if have {
-                color::SUCCESS
-            } else if buyable {
-                color::PRIMARY
-            } else {
-                color::BORDER
-            };
+            let border = component_border(have, buyable, to_buy.contains(component));
             let comp_item = dataset.items.get(component);
             let name = comp_item.map_or(component.as_str(), |i| i.name());
             let (rect, _) = ui.allocate_exact_size(COMPONENT_ICON, Sense::hover());
@@ -327,7 +380,7 @@ fn render_upgrade(ui: &mut egui::Ui, panel: &mut PanelContext, upgrade: &Upgrade
 
 // Version reducida: icono chico, nombre y oro en una linea; en Compact ademas los componentes
 fn render_compact_upgrade(ui: &mut egui::Ui, panel: &mut PanelContext, upgrade: &Upgrade, density: Density) {
-    let PanelContext { dataset, icons, reading, owned } = panel;
+    let PanelContext { dataset, icons, reading, owned, to_buy } = panel;
     let Some(item) = dataset.items.get(&upgrade.item_id) else {
         return;
     };
@@ -338,7 +391,8 @@ fn render_compact_upgrade(ui: &mut egui::Ui, panel: &mut PanelContext, upgrade: 
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(COMPACT_UPGRADE_ICON, Sense::hover());
         let tex = icons.get(&egui_ctx, item.icon_path.as_deref());
-        paint_framed_icon(ui.painter(), rect, tex, item.name(), &IconFrame::new(color::BORDER).width(0.0));
+        let in_build = to_buy.contains(&upgrade.item_id);
+        paint_framed_icon(ui.painter(), rect, tex, item.name(), &upgrade_frame(in_build));
         let status = if upgrade.remaining_gold == 0 {
             tr("Listo", "Ready").to_owned()
         } else {
@@ -347,6 +401,9 @@ fn render_compact_upgrade(ui: &mut egui::Ui, panel: &mut PanelContext, upgrade: 
         // El oro va a la derecha y el nombre se corta en lo que queda
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(theme::caption(status));
+            if in_build {
+                status_tag(ui, BUILD_MARK_WORD, color::INFO, color::INFO_FOREGROUND);
+            }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add(
                     egui::Label::new(
@@ -366,13 +423,7 @@ fn render_compact_upgrade(ui: &mut egui::Ui, panel: &mut PanelContext, upgrade: 
         for component in &route.components {
             let have = take_one(&mut owned_pool, component);
             let buyable = !have && take_one(&mut for_sale_pool, component);
-            let border = if have {
-                color::SUCCESS
-            } else if buyable {
-                color::PRIMARY
-            } else {
-                color::BORDER
-            };
+            let border = component_border(have, buyable, to_buy.contains(component));
             let comp_item = dataset.items.get(component);
             let name = comp_item.map_or(component.as_str(), |i| i.name());
             let (rect, _) = ui.allocate_exact_size(COMPACT_COMPONENT_ICON, Sense::hover());
@@ -387,6 +438,16 @@ fn render_compact_upgrade(ui: &mut egui::Ui, panel: &mut PanelContext, upgrade: 
         }
     });
     ui.add_space(space::S1);
+}
+
+// La mejora va sin contorno (el color queda para lo comprable y lo que tienes), salvo que sea
+// parte de la build
+fn upgrade_frame(in_build: bool) -> IconFrame {
+    if in_build {
+        IconFrame::new(color::INFO).width(BUILD_BORDER)
+    } else {
+        IconFrame::new(color::BORDER).width(0.0)
+    }
 }
 
 fn take_one(pool: &mut OwnedItems, item_id: &str) -> bool {

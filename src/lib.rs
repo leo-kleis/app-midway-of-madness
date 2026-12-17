@@ -12,6 +12,7 @@ pub mod kv3;
 pub mod models;
 pub mod opendota;
 pub mod shop;
+pub mod single_instance;
 pub mod souvenir_scan;
 pub mod tree;
 pub mod ui;

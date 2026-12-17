@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32, Margin, Stroke, Vec2, ViewportBuilder, ViewportId, WindowLevel};
 
 use crate::i18n::tr;
-use crate::tree::{build_craft_tree, is_item_buildable_for_hero, route_labels};
+use crate::tree::{OwnedView, build_craft_tree, is_item_buildable_for_hero, route_labels};
 use crate::trf;
 use crate::ui::MidwayApp;
 use crate::ui::craft_tree::{
@@ -102,6 +102,7 @@ pub fn render_pinned_windows(app: &mut MidwayApp, ctx: &egui::Context) {
             &pinned.item_id,
             pinned.route_index,
             &app.gsi_snapshot.owned_items,
+            OwnedView::Collapsed,
         );
         let canvas = measure_tree_canvas_size(&tree, &TreeGeometry::PINNED);
         match pinned.sized_canvas {
@@ -228,6 +229,7 @@ pub fn render_pinned_windows(app: &mut MidwayApp, ctx: &egui::Context) {
                         &TreeRenderOptions {
                             interactive: false,
                             root_unbuildable: !root_buildable,
+                            to_buy: Some(&app.build_plan.to_buy),
                         },
                         &TreeGeometry::PINNED.scaled(fitted),
                     );

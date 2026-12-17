@@ -4,7 +4,7 @@ use crate::gsi::GsiStatusKind;
 use crate::tree::{hero_matches_query, normalize_query};
 use crate::ui::detail::{DetailContext, render_empty, render_item_detail, render_route_bar};
 use crate::ui::icons::{IconFrame, paint_framed_icon};
-use crate::ui::item_list::{ItemListContext, render_unified_item_list};
+use crate::ui::item_list::{ItemListContext, ItemMark, render_unified_item_list};
 use crate::ui::theme::{self, RADIUS, color, size, space};
 use crate::ui::widgets::{
     decorate_interactive, paint_truncated, primary_button, secondary_button,
@@ -50,6 +50,11 @@ pub fn render_main_window(app: &mut MidwayApp, ui: &mut egui::Ui) {
             render_detail_panel(app, ui);
             render_catalog(app, ui);
         }
+        MainView::Builds => {
+            render_hero_panel(app, ui);
+            crate::ui::builds::render_build_panel(app, ui);
+            crate::ui::builds::render_build_picker(app, ui);
+        }
         MainView::Matches => render_matches_view(app, ui),
         MainView::Checklist => crate::ui::checklist::render_checklist_view(app, ui),
     }
@@ -85,6 +90,7 @@ fn render_top_bar(app: &mut MidwayApp, ui: &mut egui::Ui) {
                     ui,
                     &[
                         (tr("Catálogo", "Catalog"), MainView::Catalog),
+                        ("Builder", MainView::Builds),
                         (tr("Partidas", "Matches"), MainView::Matches),
                         (tr("Checklist", "Checklist"), MainView::Checklist),
                     ],
@@ -540,6 +546,9 @@ fn render_detail_panel(app: &mut MidwayApp, ui: &mut egui::Ui) {
                 return;
             }
             let is_pinned = app.is_pinned(app.selected_item_id.as_deref());
+            let in_build = app.selected_hero_id.as_deref().zip(app.selected_item_id.as_deref()).map(
+                |(hero_id, item_id)| app.build_of(hero_id).iter().any(|entry| entry.item_id == item_id),
+            );
             let active_hero = app
                 .selected_hero_id
                 .as_deref()
@@ -566,6 +575,8 @@ fn render_detail_panel(app: &mut MidwayApp, ui: &mut egui::Ui) {
                             active_hero,
                             hero_reachable: &app.cached_reachable_main,
                             is_pinned,
+                            in_build,
+                            to_buy: None,
                             compact: false,
                             show_match_info: false,
                         },
@@ -585,6 +596,17 @@ fn render_detail_panel(app: &mut MidwayApp, ui: &mut egui::Ui) {
             }
             if let Some((pin_id, route_idx)) = nav.toggle_pin_item {
                 app.toggle_pin_item(pin_id, route_idx);
+            }
+            if let (Some((item_id, route_idx)), Some(hero_id)) = (nav.toggle_build_item, app.selected_hero_id.clone()) {
+                if in_build == Some(true) {
+                    app.edit_build(&hero_id, |build| {
+                        if let Some(position) = build.iter().position(|entry| entry.item_id == item_id) {
+                            build.remove(position);
+                        }
+                    });
+                } else {
+                    app.add_to_build(&hero_id, item_id, route_idx);
+                }
             }
         });
 }
@@ -691,6 +713,8 @@ fn render_catalog(app: &mut MidwayApp, ui: &mut egui::Ui) {
                 return;
             }
 
+            // El catalogo no lleva marcas de la build: van en el overlay, la tienda y los arboles
+            let no_marks = std::collections::BTreeSet::new();
             let mut list_ctx = ItemListContext {
                 id_prefix: "main",
                 dataset: &app.dataset,
@@ -699,6 +723,10 @@ fn render_catalog(app: &mut MidwayApp, ui: &mut egui::Ui) {
                 hero_reachable: &app.cached_reachable_main,
                 progress: &app.progress,
                 inventory_order: &app.gsi_snapshot.inventory_order,
+                used_items: &app.used_items,
+                build_pending: &[],
+                marked: &no_marks,
+                mark: ItemMark::NONE,
                 selected_item_id: app.selected_item_id.as_deref(),
                 search_query: &app.item_search,
                 layout: app.main_list_layout,

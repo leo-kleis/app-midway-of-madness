@@ -18,6 +18,10 @@ const LIST_ICON: Vec2 = Vec2::new(40.0, 29.0);
 const LIST_ROW_H: f32 = 40.0;
 const PROGRESS_BAR_H: f32 = 3.0;
 const SWATCH_SIZE: f32 = 8.0;
+const MARK_BORDER_W: f32 = 2.0;
+// Palabra de la marca azul durante la partida: el item es parte de la build y falta. Igual en
+// los dos idiomas, y distinta de "comprar" para no confundirla con una compra hecha
+pub const BUILD_MARK_WORD: &str = "Builder";
 const TOOLTIP_BONUS_LIMIT: usize = 4;
 
 pub struct ItemListContext<'a> {
@@ -28,16 +32,56 @@ pub struct ItemListContext<'a> {
     pub hero_reachable: &'a BTreeSet<String>,
     pub progress: &'a HashMap<String, CraftProgress>,
     pub inventory_order: &'a [String],
+    // Componentes que quedaron dentro de un item armado que tienes: se marcan como usados
+    pub used_items: &'a BTreeSet<String>,
+    // Items de la build que faltan, en su orden: van en una seccion propia arriba
+    pub build_pending: &'a [String],
+    // Items que llevan la marca azul, y la palabra que la acompana
+    pub marked: &'a BTreeSet<String>,
+    pub mark: ItemMark,
     pub selected_item_id: Option<&'a str>,
     pub search_query: &'a str,
     pub layout: ItemListLayout,
     pub compact: bool,
 }
 
+// Marca azul sobre un item: el color nunca va solo, lo acompana una palabra
+#[derive(Clone, Copy)]
+pub struct ItemMark {
+    pub label: &'static str,
+    // Explicacion para el tooltip
+    pub hint: &'static str,
+}
+
+impl ItemMark {
+    // Para las listas que no marcan nada
+    pub const NONE: Self = Self { label: "", hint: "" };
+}
+
 struct Row<'a> {
     item: &'a ItemEntry,
     progress: CraftProgress,
     buildable: bool,
+    used: bool,
+    mark: Option<ItemMark>,
+}
+
+impl Row<'_> {
+    // La marca solo aplica a lo que falta: lo comprado ya va en verde
+    fn pending_mark(&self) -> Option<ItemMark> {
+        self.mark.filter(|_| self.buildable && self.bought_label().is_none())
+    }
+
+    // Palabra que acompana al verde: en el inventario, o ya gastado en un item armado
+    fn bought_label(&self) -> Option<&'static str> {
+        if self.progress.already_owned {
+            Some(tr("Tienes", "Owned"))
+        } else if self.used {
+            Some(tr("Usado", "Used"))
+        } else {
+            None
+        }
+    }
 }
 
 struct Section<'a> {
@@ -45,6 +89,8 @@ struct Section<'a> {
     title: &'static str,
     swatch: egui::Color32,
     items: Vec<&'a ItemEntry>,
+    // Respeta el orden recibido en vez de ordenar por oro y separar los no armables
+    keep_order: bool,
 }
 
 pub fn render_unified_item_list(
@@ -89,6 +135,16 @@ fn build_sections<'a>(ctx: &ItemListContext<'a>, query: &str) -> Vec<Section<'a>
             inventory.push(item);
         }
     }
+    // Despues de lo que tienes, lo que compraste y quedo dentro de un item armado
+    for id in ctx.used_items {
+        if seen.insert(id.as_str())
+            && let Some(item) = ctx.dataset.items.get(id)
+            && !item.is_recipe()
+            && item_matches_query(item, query)
+        {
+            inventory.push(item);
+        }
+    }
 
     let mut antiques = Vec::new();
     let mut market = Vec::new();
@@ -112,12 +168,21 @@ fn build_sections<'a>(ctx: &ItemListContext<'a>, query: &str) -> Vec<Section<'a>
         }
     }
 
+    let build: Vec<&ItemEntry> = ctx
+        .build_pending
+        .iter()
+        .filter_map(|id| ctx.dataset.items.get(id))
+        .filter(|item| item_matches_query(item, query))
+        .collect();
+
+    let section = |key, title, swatch, items| Section { key, title, swatch, items, keep_order: false };
     vec![
-        Section { key: "inventory", title: tr("En tu inventario", "In your inventory"), swatch: color::SUCCESS, items: inventory },
-        Section { key: "antiques", title: "Antiques", swatch: color::CHART_2, items: antiques },
-        Section { key: "market", title: tr("T3 Mercado", "T3 Market"), swatch: color::CHART_1, items: market },
-        Section { key: "simple", title: tr("T2 Items simples", "T2 Simple items"), swatch: color::CHART_3, items: simple },
-        Section { key: "components", title: tr("T1 Componentes", "T1 Components"), swatch: color::MUTED_FOREGROUND, items: components },
+        Section { key: "build", title: tr("Tu build", "Your build"), swatch: color::INFO, items: build, keep_order: true },
+        section("inventory", tr("En tu inventario", "In your inventory"), color::SUCCESS, inventory),
+        section("antiques", "Antiques", color::CHART_2, antiques),
+        section("market", tr("T3 Mercado", "T3 Market"), color::CHART_1, market),
+        section("simple", tr("T2 Items simples", "T2 Simple items"), color::CHART_3, simple),
+        section("components", tr("T1 Componentes", "T1 Components"), color::MUTED_FOREGROUND, components),
     ]
 }
 
@@ -127,6 +192,7 @@ fn render_section(
     section: Section<'_>,
     clicked_out: &mut Option<String>,
 ) {
+    let keep_order = section.keep_order;
     let (mut accessible, mut blocked): (Vec<Row>, Vec<Row>) = section
         .items
         .into_iter()
@@ -136,18 +202,22 @@ fn render_section(
             buildable: ctx
                 .active_hero
                 .is_none_or(|hero| is_item_buildable_for_hero(item, hero, ctx.hero_reachable)),
+            used: ctx.used_items.contains(&item.id),
+            mark: ctx.marked.contains(&item.id).then_some(ctx.mark),
         })
-        .partition(|row| row.buildable);
+        .partition(|row| row.buildable || keep_order);
 
-    // Oro de mayor a menor, nombre para desempatar
-    let by_price = |a: &Row, b: &Row| {
-        b.item
-            .computed_total_cost
-            .cmp(&a.item.computed_total_cost)
-            .then_with(|| a.item.name().cmp(b.item.name()))
-    };
-    accessible.sort_by(by_price);
-    blocked.sort_by(by_price);
+    if !keep_order {
+        // Oro de mayor a menor, nombre para desempatar
+        let by_price = |a: &Row, b: &Row| {
+            b.item
+                .computed_total_cost
+                .cmp(&a.item.computed_total_cost)
+                .then_with(|| a.item.name().cmp(b.item.name()))
+        };
+        accessible.sort_by(by_price);
+        blocked.sort_by(by_price);
+    }
 
     let total = accessible.len() + blocked.len();
     let count = if ctx.active_hero.is_some() && !blocked.is_empty() {
@@ -217,8 +287,10 @@ fn cell_background(ui: &egui::Ui, rect: Rect, hovered: bool, selected: bool) {
 fn icon_frame_for(row: &Row<'_>) -> IconFrame {
     if !row.buildable {
         IconFrame::new(color::BORDER).dimmed(true)
-    } else if row.progress.already_owned {
+    } else if row.bought_label().is_some() {
         IconFrame::new(color::SUCCESS).width(2.0)
+    } else if row.pending_mark().is_some() {
+        IconFrame::new(color::INFO).width(MARK_BORDER_W)
     } else {
         IconFrame::new(theme::item_tier_color(row.item))
     }
@@ -254,7 +326,7 @@ fn render_grid(
                 paint_framed_icon(ui.painter(), icon_rect, tex, item.name(), &icon_frame_for(row));
 
                 let progress = &row.progress;
-                if row.buildable && !progress.already_owned && progress.owned_components > 0 {
+                if row.buildable && row.bought_label().is_none() && progress.owned_components > 0 {
                     let bar = Rect::from_min_max(
                         Pos2::new(icon_rect.left() + 2.0, icon_rect.bottom() - PROGRESS_BAR_H - 2.0),
                         Pos2::new(icon_rect.right() - 2.0, icon_rect.bottom() - 2.0),
@@ -285,8 +357,10 @@ fn paint_cell_footer(ui: &egui::Ui, row: &Row<'_>, center: Pos2, max_width: f32)
             theme::mono_font(size::CAPTION),
             color::MUTED_FOREGROUND,
         )
-    } else if progress.already_owned {
-        (tr("Tienes", "Owned").to_owned(), theme::semibold_font(size::CAPTION), color::SUCCESS)
+    } else if let Some(label) = row.bought_label() {
+        (label.to_owned(), theme::semibold_font(size::CAPTION), color::SUCCESS)
+    } else if let Some(mark) = row.pending_mark() {
+        (mark.label.to_owned(), theme::semibold_font(size::CAPTION), color::INFO)
     } else if progress.owned_components > 0 {
         (
             format!("{}/{}", progress.owned_components, progress.total_components),
@@ -328,8 +402,15 @@ fn render_list_row(
     let progress = &row.progress;
     let (state_text, state_color) = if !row.buildable {
         (tr("No armable", "Not buildable").to_owned(), color::DESTRUCTIVE)
-    } else if progress.already_owned {
-        (tr("Tienes", "Owned").to_owned(), color::SUCCESS)
+    } else if let Some(label) = row.bought_label() {
+        (label.to_owned(), color::SUCCESS)
+    } else if let Some(mark) = row.pending_mark() {
+        let detail = if progress.owned_components > 0 {
+            trf!("{}/{} componentes, faltan {}", "{}/{} components, {} left", progress.owned_components, progress.total_components, theme::format_gold(progress.remaining_gold))
+        } else {
+            theme::item_tier_label(item).to_owned()
+        };
+        (format!("{} · {detail}", mark.label), color::INFO)
     } else if progress.owned_components > 0 {
         (
             trf!("{}/{} componentes, faltan {}", "{}/{} components, {} left", progress.owned_components, progress.total_components, theme::format_gold(progress.remaining_gold)),
@@ -380,8 +461,16 @@ fn item_tooltip(ui: &mut egui::Ui, row: &Row<'_>) {
     ui.label(theme::strong(item.name(), size::BODY));
     ui.label(theme::caption(theme::item_tier_label(item)).color(theme::item_tier_color(item)));
     ui.horizontal(|ui| theme::coin_label(ui, item.computed_total_cost, size::BODY_SM, color::FOREGROUND));
+    if let Some(mark) = row.pending_mark() {
+        ui.label(theme::body_sm(mark.hint).color(color::INFO));
+    }
     if !row.buildable {
         ui.label(theme::body_sm(tr("No armable con el héroe actual", "Not buildable with the current hero")).color(color::DESTRUCTIVE));
+    } else if row.used && !row.progress.already_owned {
+        ui.label(
+            theme::body_sm(tr("Lo compraste y quedó dentro de un item que tienes", "You bought it and it is inside an item you own"))
+                .color(color::SUCCESS),
+        );
     } else if row.progress.owned_components > 0 && !row.progress.already_owned {
         ui.label(
             theme::body_sm(trf!(

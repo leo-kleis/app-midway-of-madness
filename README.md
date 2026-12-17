@@ -17,6 +17,8 @@ un historial de lo jugado.
 - **Tienda**: bajo cada item ofrecido, qué puedes armar con él.
 - **Historial de partidas**: items en orden, resultado, eventos, chat y los jugadores de la
   partida con sus items finales.
+- **Builder**: una build por héroe, con los items en el orden en que quieres conseguirlos. En
+  partida, el overlay, la tienda y los árboles fijados marcan con "Builder" lo que te falta.
 - **Checklist**: héroes con los que ganaste y Recuerdos conseguidos, que se pueden marcar
   leyendo una captura de la colección del juego.
 

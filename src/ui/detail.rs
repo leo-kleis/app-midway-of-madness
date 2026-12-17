@@ -6,7 +6,7 @@ use crate::models::{HeroPool, ItemEntry, MidwayDataset};
 use crate::i18n::tr;
 use crate::trf;
 use crate::tree::{
-    CraftProgress, OwnedItems, build_craft_tree, is_item_buildable_for_hero, route_labels,
+    CraftProgress, OwnedItems, OwnedView, build_craft_tree, is_item_buildable_for_hero, route_labels,
 };
 use crate::ui::craft_tree::{TreeRenderOptions, render_compact_craft_tree};
 use crate::ui::icons::{IconCache, IconFrame, draw_icon_widget, paint_framed_icon};
@@ -32,6 +32,8 @@ pub struct DetailNavigation {
     pub clicked_item_id: Option<String>,
     pub clicked_hero_id: Option<String>,
     pub toggle_pin_item: Option<(String, usize)>,
+    // Agregar o quitar el item (con su ruta) de la build del heroe elegido
+    pub toggle_build_item: Option<(String, usize)>,
 }
 
 pub struct DetailContext<'a> {
@@ -45,9 +47,14 @@ pub struct DetailContext<'a> {
     pub active_hero: Option<&'a HeroPool>,
     pub hero_reachable: &'a BTreeSet<String>,
     pub is_pinned: bool,
+    // El item esta en la build del heroe elegido; None oculta el boton (sin heroe, o en el overlay)
+    pub in_build: Option<bool>,
+    // Lo que falta de la build en partida: sus nodos del arbol llevan la marca azul
+    pub to_buy: Option<&'a BTreeSet<String>>,
     pub compact: bool,
-    // Oro, "Tienes" e inventario en el arbol: solo en el overlay; la ventana principal es la
-    // vista general del catalogo
+    // Oro y "Tienes" del encabezado: solo en el overlay; la ventana principal es la vista general
+    // del catalogo. En el arbol, el overlay pliega lo que ya tienes y la ventana principal lo
+    // muestra con todos sus componentes
     pub show_match_info: bool,
 }
 
@@ -74,8 +81,7 @@ pub fn render_item_detail(ui: &mut egui::Ui, mut ctx: DetailContext<'_>) -> Deta
     } else {
         CraftProgress { best_route_index: full_progress.best_route_index, ..CraftProgress::default() }
     };
-    let no_inventory = OwnedItems::new();
-    let tree_inventory = if ctx.show_match_info { ctx.owned_items } else { &no_inventory };
+    let owned_view = if ctx.show_match_info { OwnedView::Collapsed } else { OwnedView::Expanded };
     if !item.recipes.is_empty() && *ctx.route_index >= item.recipes.len() {
         *ctx.route_index = progress.best_route_index;
     }
@@ -90,7 +96,7 @@ pub fn render_item_detail(ui: &mut egui::Ui, mut ctx: DetailContext<'_>) -> Deta
             ui.label(theme::caption(tr("Item base: se compra directo, sin componentes.", "Base item: bought directly, no components.")));
             ui.add_space(space::S1);
         }
-        let tree = build_craft_tree(dataset, &item.id, *ctx.route_index, tree_inventory);
+        let tree = build_craft_tree(dataset, &item.id, *ctx.route_index, ctx.owned_items, owned_view);
         if let Some(clicked) = render_compact_craft_tree(
             ui,
             dataset,
@@ -99,6 +105,7 @@ pub fn render_item_detail(ui: &mut egui::Ui, mut ctx: DetailContext<'_>) -> Deta
             &TreeRenderOptions {
                 interactive: true,
                 root_unbuildable: !buildable,
+                to_buy: ctx.to_buy,
             },
         ) {
             nav.clicked_item_id = Some(clicked);
@@ -244,13 +251,26 @@ fn render_actions(
     nav: &mut DetailNavigation,
 ) {
     let pin_text = if ctx.is_pinned { tr("Quitar árbol fijado", "Unpin tree") } else { tr("Fijar árbol en pantalla", "Pin tree on screen") };
-    if ui
-        .add(secondary_button(pin_text))
-        .on_hover_text(tr("Abre el árbol en una ventana transparente sobre el juego", "Opens the tree in a transparent window over the game"))
-        .clicked()
-    {
-        nav.toggle_pin_item = Some((item.id.clone(), *ctx.route_index));
-    }
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add(secondary_button(pin_text))
+            .on_hover_text(tr("Abre el árbol en una ventana transparente sobre el juego", "Opens the tree in a transparent window over the game"))
+            .clicked()
+        {
+            nav.toggle_pin_item = Some((item.id.clone(), *ctx.route_index));
+        }
+        if let Some(in_build) = ctx.in_build {
+            let build_text = if in_build { tr("Quitar de la build", "Remove from build") } else { tr("Agregar a la build", "Add to build") };
+            let hero_name = ctx.active_hero.map_or("", |hero| hero.name());
+            if ui
+                .add(secondary_button(build_text))
+                .on_hover_text(trf!("Build de {}, con la ruta elegida", "Build for {}, with the chosen route", hero_name))
+                .clicked()
+            {
+                nav.toggle_build_item = Some((item.id.clone(), *ctx.route_index));
+            }
+        }
+    });
 }
 
 // Selector de ruta que queda fijo sobre el contenido desplazable del detalle.

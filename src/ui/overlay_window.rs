@@ -1,9 +1,12 @@
+use std::collections::BTreeSet;
+
 use eframe::egui::{self, Color32, Margin, Stroke, Vec2, ViewportBuilder, WindowLevel};
 
 use crate::ui::detail::{DetailContext, render_empty, render_item_detail, render_route_bar};
 use crate::i18n::tr;
 use crate::ui::icons::{IconFrame, draw_icon_widget};
-use crate::ui::item_list::{ItemListContext, render_unified_item_list};
+use crate::tree::BuildItemState;
+use crate::ui::item_list::{BUILD_MARK_WORD, ItemListContext, ItemMark, render_unified_item_list};
 use crate::ui::main_window::render_layout_toggle;
 use crate::ui::theme::{self, RADIUS, color, size, space};
 use crate::ui::widgets::{secondary_button, segmented_width, status_tag, window_drag_strip};
@@ -217,6 +220,17 @@ fn render_overlay_body(app: &mut MidwayApp, ui: &mut egui::Ui) {
             let active_hero = active_hero_id
                 .as_deref()
                 .and_then(|id| app.dataset.heroes.get(id));
+            // El overlay muestra solo lo que hay en el inventario: lo que falta se lee de un vistazo
+            let no_used_items = BTreeSet::new();
+            // Items de la build que faltan, en su orden
+            let build_pending: Vec<String> = app
+                .effective_overlay_hero_id()
+                .map_or(&[][..], |hero_id| app.build_of(hero_id))
+                .iter()
+                .zip(&app.build_plan.items)
+                .filter(|(_, progress)| progress.state == BuildItemState::Pending)
+                .map(|(entry, _)| entry.item_id.clone())
+                .collect();
             let mut list_ctx = ItemListContext {
                 id_prefix: "overlay",
                 dataset: &app.dataset,
@@ -225,6 +239,13 @@ fn render_overlay_body(app: &mut MidwayApp, ui: &mut egui::Ui) {
                 hero_reachable: &app.cached_reachable_overlay,
                 progress: &app.progress,
                 inventory_order: &app.gsi_snapshot.inventory_order,
+                used_items: &no_used_items,
+                build_pending: &build_pending,
+                marked: &app.build_plan.to_buy,
+                mark: ItemMark {
+                    label: BUILD_MARK_WORD,
+                    hint: tr("Es parte de tu build y todavía te falta", "It is part of your build and still missing"),
+                },
                 selected_item_id: app.overlay_selected_item_id.as_deref(),
                 search_query: &app.overlay_search,
                 layout: app.overlay_list_layout,
@@ -263,6 +284,8 @@ fn render_overlay_body(app: &mut MidwayApp, ui: &mut egui::Ui) {
                             active_hero,
                             hero_reachable: &app.cached_reachable_overlay,
                             is_pinned,
+                            in_build: None,
+                            to_buy: Some(&app.build_plan.to_buy),
                             show_match_info: true,
                             compact: true,
                         },

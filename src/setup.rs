@@ -99,6 +99,14 @@ pub struct ChecklistPrefs {
     pub souvenirs: std::collections::BTreeMap<String, bool>,
 }
 
+// Un item de la build de un heroe, con la ruta elegida cuando tiene varias
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BuildItem {
+    pub item_id: String,
+    #[serde(default)]
+    pub route_index: usize,
+}
+
 // Lo que el usuario deja acomodado entre sesiones
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiPrefs {
@@ -118,6 +126,9 @@ pub struct UiPrefs {
     pub pinned: Vec<PinnedPref>,
     #[serde(default)]
     pub checklist: ChecklistPrefs,
+    // Build de cada heroe (por id de heroe): items en el orden en que se quieren conseguir
+    #[serde(default)]
+    pub builds: std::collections::BTreeMap<String, Vec<BuildItem>>,
 }
 
 impl AppConfig {
