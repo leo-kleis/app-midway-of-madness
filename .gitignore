@@ -1,0 +1,8 @@
+/target
+data/gsi_captures/
+*.tmp
+.env
+*.log
+# Notas internas de diseno y carpetas de las herramientas de trabajo: no forman parte de la app
+design/
+.claude/

@@ -1,0 +1,43 @@
+name: Release
+
+# Publica una version cuando llega a main un commit cuya version de Cargo.toml todavia no tiene
+# etiqueta: compila el ejecutable de Windows y lo adjunta a la version en GitHub. La app instalada
+# revisa esas versiones para ofrecer la actualizacion.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $tag = "v$version"
+          $exists = [bool](git ls-remote --tags origin "refs/tags/$tag")
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "exists=$($exists.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+
+      - name: Build
+        if: steps.version.outputs.exists == 'false'
+        run: cargo build --release --locked --bin midway_app
+
+      - name: Publish release
+        if: steps.version.outputs.exists == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: gh release create $env:TAG target/release/midway_app.exe --title $env:TAG --generate-notes --target $env:GITHUB_SHA
