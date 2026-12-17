@@ -41,7 +41,7 @@ use crate::ui::pinned_window::PINNED_TITLE_PREFIXES;
 use crate::ui::shop_window::{SHOP_WINDOW_TITLE, render_shop_overlay};
 use crate::tree::{
     BuildPlan, CraftProgress, evaluate_all_progress, find_hero_by_internal_name, hero_reachable_items,
-    items_used_in_owned, plan_build,
+    items_available_in_event, items_used_in_owned, plan_build,
 };
 use crate::ui::checklist::UnknownSouvenir;
 use crate::ui::icons::IconCache;
@@ -223,6 +223,8 @@ pub struct MidwayApp {
     pub cached_reachable_main: BTreeSet<String>,
     cached_reachable_overlay_hero: Option<String>,
     pub cached_reachable_overlay: BTreeSet<String>,
+    // Items que algun heroe del evento puede conseguir; el catalogo no lista los demas
+    pub available_items: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,6 +301,7 @@ impl MidwayApp {
             .and_then(|h| dataset.heroes.get(h))
             .and_then(|pool| pool.antiques.first().or_else(|| pool.items.first()).cloned());
 
+        let available_items = items_available_in_event(&dataset);
         let initial_reachable = first_hero
             .as_deref()
             .map(|h| hero_reachable_items(&dataset, h))
@@ -386,6 +389,7 @@ impl MidwayApp {
             cached_reachable_main: initial_reachable.clone(),
             cached_reachable_overlay_hero: first_hero,
             cached_reachable_overlay: initial_reachable,
+            available_items,
         }
     }
 
@@ -502,6 +506,7 @@ impl MidwayApp {
             dataset.heroes.contains_key(hero_id) && !build.is_empty()
         });
         self.build_plan_stale = true;
+        self.available_items = items_available_in_event(&self.dataset);
         self.cached_reachable_main = self
             .selected_hero_id
             .as_deref()

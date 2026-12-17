@@ -51,6 +51,8 @@ pub struct DetailContext<'a> {
     pub in_build: Option<bool>,
     // Lo que falta de la build en partida: sus nodos del arbol llevan la marca azul
     pub to_buy: Option<&'a BTreeSet<String>>,
+    // Items que el evento ofrece a algun heroe: "Se usa para armar" no lista otros
+    pub available: &'a BTreeSet<String>,
     pub compact: bool,
     // Oro y "Tienes" del encabezado: solo en el overlay; la ventana principal es la vista general
     // del catalogo. En el arbol, el overlay pliega lo que ya tienes y la ventana principal lo
@@ -112,7 +114,7 @@ pub fn render_item_detail(ui: &mut egui::Ui, mut ctx: DetailContext<'_>) -> Deta
         }
     });
 
-    if !item.builds_into.is_empty() {
+    if item.builds_into.iter().any(|id| ctx.available.contains(id)) {
         ui.add_space(space::S2);
         section_card(ui, tr("Se usa para armar", "Builds into"), |ui| {
             if let Some(clicked) = render_builds_into(ui, &mut ctx, item) {
@@ -259,7 +261,8 @@ fn render_actions(
         {
             nav.toggle_pin_item = Some((item.id.clone(), *ctx.route_index));
         }
-        if let Some(in_build) = ctx.in_build {
+        // Solo se agrega lo que el heroe puede conseguir; quitar se puede siempre
+        if let Some(in_build) = ctx.in_build.filter(|in_build| *in_build || ctx.buildable(item)) {
             let build_text = if in_build { tr("Quitar de la build", "Remove from build") } else { tr("Agregar a la build", "Add to build") };
             let hero_name = ctx.active_hero.map_or("", |hero| hero.name());
             if ui
@@ -320,6 +323,7 @@ fn render_builds_into(ui: &mut egui::Ui, ctx: &mut DetailContext<'_>, item: &Ite
     let mut targets: Vec<(&ItemEntry, bool)> = item
         .builds_into
         .iter()
+        .filter(|id| ctx.available.contains(*id))
         .filter_map(|id| dataset.items.get(id))
         .map(|target| (target, ctx.buildable(target)))
         .collect();

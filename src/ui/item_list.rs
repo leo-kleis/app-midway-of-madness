@@ -39,6 +39,10 @@ pub struct ItemListContext<'a> {
     // Items que llevan la marca azul, y la palabra que la acompana
     pub marked: &'a BTreeSet<String>,
     pub mark: ItemMark,
+    // Items que el evento ofrece a algun heroe: las secciones del catalogo no listan otros
+    pub available: &'a BTreeSet<String>,
+    // El selector de la build no lista lo que el heroe no puede armar
+    pub hide_unbuildable: bool,
     pub selected_item_id: Option<&'a str>,
     pub search_query: &'a str,
     pub layout: ItemListLayout,
@@ -155,6 +159,9 @@ fn build_sections<'a>(ctx: &ItemListContext<'a>, query: &str) -> Vec<Section<'a>
         if item.is_recipe() || item.is_upgrade_level() || !item_matches_query(item, query) {
             continue;
         }
+        if !ctx.available.contains(&item.id) {
+            continue;
+        }
         match item.category {
             ItemCategory::Antique => antiques.push(item),
             ItemCategory::PoolItem => market.push(item),
@@ -207,6 +214,12 @@ fn render_section(
         })
         .partition(|row| row.buildable || keep_order);
 
+    if ctx.hide_unbuildable {
+        blocked.clear();
+        if accessible.is_empty() {
+            return;
+        }
+    }
     if !keep_order {
         // Oro de mayor a menor, nombre para desempatar
         let by_price = |a: &Row, b: &Row| {

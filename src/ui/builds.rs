@@ -225,8 +225,8 @@ pub fn render_build_picker(app: &mut MidwayApp, ui: &mut egui::Ui) {
             });
             ui.add_space(space::S1);
             ui.label(theme::caption(tr(
-                "Haz clic en un item para agregarlo. Los de este héroe van primero.",
-                "Click an item to add it. This hero's items come first.",
+                "Haz clic en un item para agregarlo. Solo se listan los que este héroe puede conseguir.",
+                "Click an item to add it. Only the items this hero can get are listed.",
             )));
             ui.add_space(space::S2);
 
@@ -249,6 +249,8 @@ pub fn render_build_picker(app: &mut MidwayApp, ui: &mut egui::Ui) {
                     label: tr("En la build", "In build"),
                     hint: tr("Ya está en la build; un clic agrega otra copia", "Already in the build; a click adds another copy"),
                 },
+                available: &app.available_items,
+                hide_unbuildable: true,
                 selected_item_id: None,
                 search_query: &app.build_search,
                 layout: app.main_list_layout,

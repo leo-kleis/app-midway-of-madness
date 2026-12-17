@@ -35,6 +35,16 @@ pub fn hero_reachable_items(dataset: &MidwayDataset, hero_id: &str) -> BTreeSet<
     reachable
 }
 
+// Items que algun heroe del evento puede conseguir: los pools de todos y sus componentes. El
+// resto son definiciones del Dota base que el evento no ofrece (ej. Corazon de Tarrasque)
+pub fn items_available_in_event(dataset: &MidwayDataset) -> BTreeSet<String> {
+    dataset
+        .heroes
+        .keys()
+        .flat_map(|hero_id| hero_reachable_items(dataset, hero_id))
+        .collect()
+}
+
 // Determina si un item puede armarse/salir con el heroe seleccionado
 pub fn is_item_buildable_for_hero(
     item: &ItemEntry,
@@ -43,15 +53,10 @@ pub fn is_item_buildable_for_hero(
 ) -> bool {
     match item.category {
         ItemCategory::Antique => hero.antiques.iter().any(|id| id == &item.id),
-        // hero_reachable ya incluye el pool del heroe y todos sus componentes
-        ItemCategory::PoolItem => hero_reachable.contains(&item.id),
-        ItemCategory::SimpleItem | ItemCategory::Component | ItemCategory::Relic => {
-            // Los items exclusivos de evento (item_dc_* o marcados IsAntique) dependen del pool del heroe
-            if item.is_antique_flag || item.id.starts_with("item_dc_") {
-                hero_reachable.contains(&item.id)
-            } else {
-                true
-            }
+        // hero_reachable ya incluye el pool del heroe y todos sus componentes. La tienda solo
+        // ofrece eso: un item intermedio del Dota base que no arma nada del pool no sale
+        ItemCategory::PoolItem | ItemCategory::SimpleItem | ItemCategory::Component | ItemCategory::Relic => {
+            hero_reachable.contains(&item.id)
         }
     }
 }
