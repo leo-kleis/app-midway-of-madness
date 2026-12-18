@@ -9,7 +9,7 @@ use crate::tree::BuildItemState;
 use crate::ui::item_list::{BUILD_MARK_WORD, ItemListContext, ItemMark, render_unified_item_list};
 use crate::ui::main_window::render_layout_toggle;
 use crate::ui::theme::{self, RADIUS, color, size, space};
-use crate::ui::widgets::{secondary_button, segmented_width, status_tag, window_drag_strip};
+use crate::ui::widgets::{TabStyle, search_field, secondary_button, status_tag, tabs_width, window_drag_strip};
 use crate::setup::WindowGeometry;
 use crate::ui::{MidwayApp, OVERLAY_OPACITY_RANGE};
 
@@ -204,13 +204,9 @@ fn render_overlay_body(app: &mut MidwayApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 // El buscador cede ancho para que "Grilla | Lista" quepa en la misma fila
-                let toggle_w = segmented_width(ui, &[tr("Grilla", "Grid"), tr("Lista", "List")]) + space::S3;
+                let toggle_w = tabs_width(ui, TabStyle::Segmented, &[tr("Grilla", "Grid"), tr("Lista", "List")]) + space::S3;
                 let search_w = (ui.available_width() - toggle_w).clamp(OVERLAY_SEARCH_MIN_W, OVERLAY_SEARCH_W);
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.overlay_search)
-                        .hint_text(tr("Buscar item", "Search item"))
-                        .desired_width(search_w),
-                );
+                search_field(ui, &mut app.overlay_search, tr("Buscar item", "Search item"), search_w);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     render_layout_toggle(ui, &mut app.overlay_list_layout);
                 });

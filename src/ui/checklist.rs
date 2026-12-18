@@ -10,7 +10,7 @@ use eframe::egui::{self, Align2, Margin, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::history::{MatchRecord, MatchResult};
 use crate::i18n::tr;
-use crate::models::{MidwayDataset, fold_for_search};
+use crate::models::MidwayDataset;
 use crate::tree::{find_hero_by_internal_name, normalize_query};
 use crate::trf;
 use crate::ui::icons::{IconFrame, paint_framed_icon};
@@ -18,7 +18,7 @@ use crate::ui::matches::souvenir_for_modifier;
 use crate::ui::theme::{self, RADIUS, color, size, space};
 use crate::souvenir_scan::{CollectionScan, UnknownDisc, scan_collection, scan_image, souvenir_icons};
 use crate::ui::updates::take;
-use crate::ui::widgets::{decorate_interactive, paint_truncated, secondary_button, segmented};
+use crate::ui::widgets::{TabStyle, decorate_interactive, paint_truncated, search_field, secondary_button, tabs};
 use crate::ui::{ChecklistFilter, ChecklistTab, MidwayApp};
 
 const CARD_MIN_W: f32 = 128.0;
@@ -52,6 +52,8 @@ struct Entry {
     id: String,
     name: String,
     icon_path: Option<String>,
+    // Nombre en los dos idiomas, sin mayusculas ni acentos
+    search_key: String,
     // Detectado por una victoria del historial
     won: bool,
 }
@@ -85,8 +87,9 @@ pub fn render_checklist_view(app: &mut MidwayApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.label(theme::h3(tr("Checklist", "Checklist")));
                 ui.add_space(space::S2);
-                segmented(
+                tabs(
                     ui,
+                    TabStyle::Segmented,
                     &[
                         (tr("Héroes", "Heroes"), ChecklistTab::Heroes),
                         (tr("Recuerdos", "Souvenirs"), ChecklistTab::Souvenirs),
@@ -119,8 +122,9 @@ pub fn render_checklist_view(app: &mut MidwayApp, ui: &mut egui::Ui) {
             }
             ui.add_space(space::S2);
             ui.horizontal(|ui| {
-                segmented(
+                tabs(
                     ui,
+                    TabStyle::Segmented,
                     &[
                         (tr("Todos", "All"), ChecklistFilter::All),
                         (tr("Pendientes", "Pending"), ChecklistFilter::Pending),
@@ -129,11 +133,8 @@ pub fn render_checklist_view(app: &mut MidwayApp, ui: &mut egui::Ui) {
                     &mut app.checklist_filter,
                 );
                 ui.add_space(space::S3);
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.checklist_search)
-                        .hint_text(tr("Buscar por nombre", "Search by name"))
-                        .desired_width(SEARCH_W),
-                );
+                let hint = tr("Buscar en español o inglés", "Search in English or Spanish");
+                search_field(ui, &mut app.checklist_search, hint, SEARCH_W);
             });
             ui.add_space(space::S3);
 
@@ -145,7 +146,7 @@ pub fn render_checklist_view(app: &mut MidwayApp, ui: &mut egui::Ui) {
                     ChecklistFilter::Pending => !is_done(e, overrides),
                     ChecklistFilter::Done => is_done(e, overrides),
                 })
-                .filter(|e| query.is_empty() || fold_for_search(&e.name).contains(&query))
+                .filter(|e| query.is_empty() || e.search_key.contains(&query))
                 .collect();
 
             let ratio = match app.checklist_tab {
@@ -280,14 +281,28 @@ fn unknown_souvenir(ctx: &egui::Context, index: usize, disc: UnknownDisc) -> Unk
     }
 }
 
-// Los ya detectados por una victoria no necesitan marca a mano
 fn mark_souvenir_obtained(app: &mut MidwayApp, id: &str) {
+    set_souvenir_obtained(app, id, true);
+}
+
+// Marca o desmarca un Recuerdo del checklist, tambien desde el catalogo. Si coincide con lo
+// detectado por una victoria no hace falta guardar la marca a mano
+pub fn set_souvenir_obtained(app: &mut MidwayApp, id: &str, obtained: bool) {
     let won = souvenir_entries(&app.dataset, &app.matches).iter().any(|e| e.won && e.id == id);
-    if won {
+    if obtained == won {
         app.checklist.souvenirs.remove(id);
     } else {
-        app.checklist.souvenirs.insert(id.to_owned(), true);
+        app.checklist.souvenirs.insert(id.to_owned(), obtained);
     }
+}
+
+// Recuerdos obtenidos segun el checklist: detectados por una victoria o marcados a mano
+pub fn obtained_souvenirs(app: &MidwayApp) -> BTreeSet<String> {
+    souvenir_entries(&app.dataset, &app.matches)
+        .into_iter()
+        .filter(|entry| is_done(entry, &app.checklist.souvenirs))
+        .map(|entry| entry.id)
+        .collect()
 }
 
 fn import_summary(scan: &CollectionScan) -> String {
@@ -487,7 +502,7 @@ fn render_grid(app: &mut MidwayApp, ui: &mut egui::Ui, entries: &[&Entry], icon_
 }
 
 // Marca en la esquina: circulo vacio pendiente, verde con visto completado
-fn paint_check(painter: &egui::Painter, icon: Rect, done: bool) {
+pub fn paint_check(painter: &egui::Painter, icon: Rect, done: bool) {
     let center = Pos2::new(icon.right() - CHECK_RADIUS - space::S1, icon.top() + CHECK_RADIUS + space::S1);
     if done {
         painter.circle_filled(center, CHECK_RADIUS, color::SUCCESS);
@@ -516,6 +531,7 @@ fn hero_entries(dataset: &MidwayDataset, matches: &[MatchRecord]) -> Vec<Entry> 
             id: h.id.clone(),
             name: h.name().to_owned(),
             icon_path: h.icon_path.clone(),
+            search_key: h.search_key.clone(),
             won: won.contains(h.id.as_str()),
         })
         .collect();
@@ -536,6 +552,7 @@ fn souvenir_entries(dataset: &MidwayDataset, matches: &[MatchRecord]) -> Vec<Ent
             id: s.id.clone(),
             name: s.name().to_owned(),
             icon_path: s.icon_path.clone(),
+            search_key: s.search_key.clone(),
             won: won.contains(s.id.as_str()),
         })
         .collect();

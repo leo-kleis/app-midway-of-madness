@@ -36,12 +36,14 @@ pub fn hero_reachable_items(dataset: &MidwayDataset, hero_id: &str) -> BTreeSet<
 }
 
 // Items que algun heroe del evento puede conseguir: los pools de todos y sus componentes. El
-// resto son definiciones del Dota base que el evento no ofrece (ej. Corazon de Tarrasque)
+// resto son definiciones del Dota base que el evento no ofrece (ej. Corazon de Tarrasque).
+// Tampoco cuentan los que el juego trae sin icono: son definiciones a medio hacer
 pub fn items_available_in_event(dataset: &MidwayDataset) -> BTreeSet<String> {
     dataset
         .heroes
         .keys()
         .flat_map(|hero_id| hero_reachable_items(dataset, hero_id))
+        .filter(|id| dataset.items.get(id).is_some_and(|item| item.icon_path.is_some()))
         .collect()
 }
 

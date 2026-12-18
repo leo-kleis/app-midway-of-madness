@@ -15,11 +15,11 @@ use crate::ui::icons::{IconFrame, paint_framed_icon};
 use crate::ui::item_list::{ItemListContext, ItemMark, render_unified_item_list};
 use crate::ui::main_window::render_layout_toggle;
 use crate::ui::theme::{self, RADIUS, color, size, space};
+use crate::ui::widgets::search_field;
 
 const BUILD_PANEL_DEFAULT_W: f32 = 420.0;
 const BUILD_PANEL_RANGE: (f32, f32) = (340.0, 560.0);
 const BUILD_ROW_ICON: Vec2 = Vec2::new(48.0, 35.0);
-const SEARCH_CLEAR_W: f32 = 72.0;
 const LAYOUT_TOGGLE_W: f32 = 140.0;
 
 enum BuildAction {
@@ -209,16 +209,9 @@ pub fn render_build_picker(app: &mut MidwayApp, ui: &mut egui::Ui) {
             };
 
             ui.horizontal(|ui| {
-                let clear_w = if app.build_search.is_empty() { 0.0 } else { SEARCH_CLEAR_W };
-                let search_w = (ui.available_width() - LAYOUT_TOGGLE_W - clear_w).max(space::S6);
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.build_search)
-                        .hint_text(tr("Buscar item en español o inglés", "Search item in English or Spanish"))
-                        .desired_width(search_w),
-                );
-                if !app.build_search.is_empty() && ui.button(tr("Limpiar", "Clear")).clicked() {
-                    app.build_search.clear();
-                }
+                let search_w = (ui.available_width() - LAYOUT_TOGGLE_W).max(space::S6);
+                let hint = tr("Buscar item en español o inglés", "Search item in English or Spanish");
+                search_field(ui, &mut app.build_search, hint, search_w);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     render_layout_toggle(ui, &mut app.main_list_layout);
                 });

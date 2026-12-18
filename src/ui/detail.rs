@@ -12,8 +12,8 @@ use crate::ui::craft_tree::{TreeRenderOptions, render_compact_craft_tree};
 use crate::ui::icons::{IconCache, IconFrame, draw_icon_widget, paint_framed_icon};
 use crate::ui::theme::{self, RADIUS, color, size, space};
 use crate::ui::widgets::{
-    decorate_interactive, gold_meter, paint_truncated, secondary_button, section_card, segmented,
-    status_tag, tier_chip,
+    TabStyle, decorate_interactive, gold_meter, paint_truncated, secondary_button, section_card, status_tag, tabs,
+    tier_chip,
 };
 
 const HEADER_ICON: Vec2 = Vec2::new(72.0, 53.0);
@@ -295,7 +295,7 @@ pub fn render_route_bar(
         let labels = route_labels(dataset, item);
         let options: Vec<(&str, usize)> =
             labels.iter().enumerate().map(|(idx, l)| (l.as_str(), idx)).collect();
-        segmented(ui, &options, route_index);
+        tabs(ui, TabStyle::Segmented, &options, route_index);
     });
     ui.add_space(space::S2);
     ui.separator();

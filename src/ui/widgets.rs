@@ -96,47 +96,232 @@ pub fn secondary_button(text: &str) -> egui::Button<'static> {
     .min_size(Vec2::new(0.0, size::CONTROL_HEIGHT))
 }
 
-// Control segmentado: la opcion activa usa el acento como borde (estado seleccionado)
-pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], current: &mut T) {
-    // Envuelve a otra fila si las opciones no caben (rutas con nombres largos)
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (label, value) in options {
-            let active = *current == *value;
-            let button = egui::Button::new(
-                RichText::new(*label)
-                    .family(theme::semibold_family())
-                    .size(size::CAPTION)
-                    .color(if active {
-                        color::FOREGROUND
-                    } else {
-                        color::MUTED_FOREGROUND
-                    }),
-            )
-            .fill(if active { color::ACCENT } else { color::BACKGROUND })
-            .stroke(Stroke::new(
-                if active { 1.5 } else { 1.0 },
-                if active { color::PRIMARY } else { color::BORDER },
-            ))
-            .corner_radius(RADIUS)
-            .min_size(Vec2::new(0.0, size::CONTROL_HEIGHT - space::S1));
-            if ui.add(button).clicked() {
-                *current = *value;
-            }
-        }
-    });
+// Pestanas: un solo componente para cambiar de vista o elegir una opcion entre pocas
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabStyle {
+    // Navegacion entre las vistas principales: la activa lleva un subrayado con el acento
+    Line,
+    // Cambios dentro de una vista y grupos de opciones: un riel con la activa en relieve.
+    // Sin acento: asi el oro queda para la navegacion principal y la seleccion de la vista
+    Segmented,
 }
 
-// Ancho que ocupa `segmented` con estas opciones en una sola fila, para saber si cabe
-pub fn segmented_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
-    let padding = ui.spacing().button_padding.x * 2.0;
+const TAB_PADDING_X: f32 = space::S3;
+// El riel y la pestana activa se distinguen por superficie y contorno, no solo por color
+const TAB_TRACK_PADDING: f32 = space::S0_5;
+const TAB_SEGMENT_HEIGHT: f32 = size::CONTROL_HEIGHT - TAB_TRACK_PADDING * 2.0;
+const TAB_ROW_GAP: f32 = space::S0_5;
+const TAB_LINE_HEIGHT: f32 = size::CONTROL_HEIGHT + space::S1;
+const TAB_LINE_GAP: f32 = space::S1;
+const TAB_UNDERLINE_HEIGHT: f32 = 2.0;
+
+impl TabStyle {
+    fn font(self) -> FontId {
+        match self {
+            TabStyle::Line => theme::semibold_font(size::BODY_SM),
+            TabStyle::Segmented => theme::semibold_font(size::CAPTION),
+        }
+    }
+
+    fn item_height(self) -> f32 {
+        match self {
+            TabStyle::Line => TAB_LINE_HEIGHT,
+            TabStyle::Segmented => TAB_SEGMENT_HEIGHT,
+        }
+    }
+
+    // Espacio entre pestanas de una fila, y margen del conjunto
+    fn gap(self) -> f32 {
+        match self {
+            TabStyle::Line => TAB_LINE_GAP,
+            TabStyle::Segmented => 0.0,
+        }
+    }
+
+    fn outer_padding(self) -> f32 {
+        match self {
+            TabStyle::Line => 0.0,
+            TabStyle::Segmented => TAB_TRACK_PADDING,
+        }
+    }
+}
+
+fn tab_widths(ui: &egui::Ui, style: TabStyle, labels: &[&str]) -> Vec<f32> {
     labels
         .iter()
         .map(|label| {
-            let text = ui.painter().layout_no_wrap((*label).to_owned(), theme::semibold_font(size::CAPTION), color::FOREGROUND);
-            text.size().x + padding
+            let text = ui.painter().layout_no_wrap((*label).to_owned(), style.font(), color::FOREGROUND);
+            text.size().x + TAB_PADDING_X * 2.0
         })
-        .sum()
+        .collect()
+}
+
+// Ancho que ocupa `tabs` con estas opciones en una sola fila, para saber si cabe
+pub fn tabs_width(ui: &egui::Ui, style: TabStyle, labels: &[&str]) -> f32 {
+    let widths = tab_widths(ui, style, labels);
+    let gaps = style.gap() * widths.len().saturating_sub(1) as f32;
+    widths.iter().sum::<f32>() + gaps + style.outer_padding() * 2.0
+}
+
+// Las opciones van siempre en el orden recibido, de izquierda a derecha. Si no caben en el
+// ancho disponible pasan a otra fila dentro del mismo riel (rutas con nombres largos)
+pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, style: TabStyle, options: &[(&str, T)], current: &mut T) {
+    let labels: Vec<&str> = options.iter().map(|(label, _)| *label).collect();
+    let widths = tab_widths(ui, style, &labels);
+    let padding = style.outer_padding();
+    let gap = style.gap();
+    let item_h = style.item_height();
+
+    // Reparto en filas segun el ancho disponible
+    let room = (ui.available_width() - padding * 2.0).max(0.0);
+    let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut row_w = 0.0;
+    for (index, width) in widths.iter().enumerate() {
+        let needed = if row_w == 0.0 { *width } else { row_w + gap + width };
+        if needed > room && row_w > 0.0 {
+            rows.push(Vec::new());
+            row_w = *width;
+        } else {
+            row_w = needed;
+        }
+        if let Some(row) = rows.last_mut() {
+            row.push(index);
+        }
+    }
+    let row_width = |row: &[usize]| row.iter().map(|i| widths[*i]).sum::<f32>() + gap * row.len().saturating_sub(1) as f32;
+    let content_w = rows.iter().map(|row| row_width(row)).fold(0.0, f32::max);
+    let total = Vec2::new(
+        content_w + padding * 2.0,
+        rows.len() as f32 * item_h + rows.len().saturating_sub(1) as f32 * TAB_ROW_GAP + padding * 2.0,
+    );
+
+    let (rect, group) = ui.allocate_exact_size(total, Sense::hover());
+    if style == TabStyle::Segmented {
+        ui.painter().rect(rect, RADIUS, color::MUTED, Stroke::new(1.0, color::BORDER), egui::StrokeKind::Inside);
+    }
+
+    let mut top = rect.top() + padding;
+    for row in &rows {
+        let mut left = rect.left() + padding;
+        for &index in row {
+            let (label, value) = options[index];
+            let item = Rect::from_min_size(Pos2::new(left, top), Vec2::new(widths[index], item_h));
+            left += widths[index] + gap;
+
+            let response = ui.interact(item, group.id.with(index), Sense::click());
+            let active = *current == value;
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, label));
+            if response.clicked() {
+                *current = value;
+            }
+            decorate_interactive(ui, item, &response);
+
+            let painter = ui.painter();
+            let text_color = if active || response.hovered() { color::FOREGROUND } else { color::MUTED_FOREGROUND };
+            match style {
+                TabStyle::Segmented => {
+                    if active {
+                        painter.rect(item, RADIUS_SM, color::BACKGROUND, Stroke::new(1.0, color::INPUT), egui::StrokeKind::Inside);
+                    } else if response.hovered() {
+                        painter.rect_filled(item, RADIUS_SM, color::ACCENT);
+                    }
+                }
+                TabStyle::Line => {
+                    if response.hovered() && !active {
+                        painter.rect_filled(item, RADIUS, color::ACCENT);
+                    }
+                    if active {
+                        let underline = Rect::from_min_max(
+                            Pos2::new(item.left() + TAB_PADDING_X * 0.5, item.bottom() - TAB_UNDERLINE_HEIGHT),
+                            Pos2::new(item.right() - TAB_PADDING_X * 0.5, item.bottom()),
+                        );
+                        painter.rect_filled(underline, 1.0, color::PRIMARY);
+                    }
+                }
+            }
+            painter.text(item.center(), Align2::CENTER_CENTER, label, style.font(), text_color);
+        }
+        top += item_h + TAB_ROW_GAP;
+    }
+}
+
+const SEARCH_ICON_SLOT_W: f32 = 26.0;
+const SEARCH_ICON_RADIUS: f32 = 4.5;
+const SEARCH_ICON_STROKE: f32 = 1.5;
+// Zona de clic del boton para borrar: 24 px, aunque la cruz sea mas chica
+const SEARCH_CLEAR_SIZE: f32 = 24.0;
+const SEARCH_CLEAR_CROSS: f32 = 4.0;
+
+// Buscador: lupa, texto y un boton para borrar que aparece cuando hay algo escrito. Lo que se
+// escribe se compara con `normalize_query` contra claves hechas con `fold_for_search`: sirve el
+// nombre en espanol o en ingles, sin importar mayusculas ni acentos
+pub fn search_field(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(SEARCH_ICON_SLOT_W * 2.0), size::CONTROL_HEIGHT), Sense::hover());
+    let background = ui.painter().add(egui::Shape::Noop);
+
+    let clear_w = if text.is_empty() { 0.0 } else { SEARCH_CLEAR_SIZE };
+    let text_rect = Rect::from_min_max(
+        Pos2::new(rect.left() + SEARCH_ICON_SLOT_W, rect.top()),
+        Pos2::new(rect.right() - clear_w - space::S1, rect.bottom()),
+    );
+    // El texto va centrado en alto dentro del campo
+    let response = ui.put(
+        text_rect,
+        egui::TextEdit::singleline(text)
+            .hint_text(hint)
+            .frame(egui::Frame::NONE)
+            .margin(Margin::ZERO)
+            .align(Align2::LEFT_CENTER)
+            .min_size(text_rect.size())
+            .desired_width(text_rect.width()),
+    );
+
+    let focused = response.has_focus();
+    let border = if focused {
+        Stroke::new(theme::FOCUS_RING_WIDTH, color::PRIMARY)
+    } else {
+        Stroke::new(1.0, color::INPUT)
+    };
+    ui.painter().set(
+        background,
+        egui::epaint::RectShape::new(rect, RADIUS, color::BACKGROUND, border, egui::StrokeKind::Inside),
+    );
+
+    // Lupa
+    let painter = ui.painter();
+    let icon_color = if focused { color::FOREGROUND } else { color::MUTED_FOREGROUND };
+    let glass = Pos2::new(rect.left() + SEARCH_ICON_SLOT_W * 0.5, rect.center().y - 1.0);
+    let icon_stroke = Stroke::new(SEARCH_ICON_STROKE, icon_color);
+    painter.circle_stroke(glass, SEARCH_ICON_RADIUS, icon_stroke);
+    let handle = Vec2::splat(SEARCH_ICON_RADIUS * std::f32::consts::FRAC_1_SQRT_2);
+    painter.line_segment([glass + handle, glass + handle + Vec2::splat(3.5)], icon_stroke);
+
+    if !text.is_empty() {
+        let clear_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - SEARCH_CLEAR_SIZE * 0.5 - space::S0_5, rect.center().y),
+            Vec2::splat(SEARCH_CLEAR_SIZE),
+        );
+        let clear_label = tr("Borrar búsqueda", "Clear search");
+        let clear = ui.interact(clear_rect, response.id.with("clear"), Sense::click());
+        clear.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, clear_label));
+        decorate_interactive(ui, clear_rect, &clear);
+        let painter = ui.painter();
+        if clear.hovered() {
+            painter.rect_filled(clear_rect.shrink(2.0), RADIUS_SM, color::ACCENT);
+        }
+        let cross_color = if clear.hovered() { color::FOREGROUND } else { color::MUTED_FOREGROUND };
+        let cross = Stroke::new(SEARCH_ICON_STROKE, cross_color);
+        let c = clear_rect.center();
+        let d = SEARCH_CLEAR_CROSS;
+        painter.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], cross);
+        painter.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], cross);
+        if clear.clicked() {
+            text.clear();
+            response.request_focus();
+        }
+        clear.on_hover_text(clear_label);
+    }
+    response
 }
 
 // Etiqueta de categoria: borde y texto en el color de datos, siempre con su nombre

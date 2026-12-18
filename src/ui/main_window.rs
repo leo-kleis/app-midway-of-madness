@@ -7,10 +7,11 @@ use crate::ui::icons::{IconFrame, paint_framed_icon};
 use crate::ui::item_list::{ItemListContext, ItemMark, render_unified_item_list};
 use crate::ui::theme::{self, RADIUS, color, size, space};
 use crate::ui::widgets::{
-    decorate_interactive, paint_truncated, primary_button, secondary_button,
-    segmented, status_dot,
+    TabStyle, decorate_interactive, paint_truncated, primary_button, search_field, secondary_button, status_dot,
+    tabs,
 };
 use crate::ui::matches::{render_match_detail, render_match_list, sync_match_players};
+use crate::ui::checklist::{obtained_souvenirs, set_souvenir_obtained};
 use crate::ui::souvenirs::{SouvenirListContext, render_souvenir_detail, render_souvenir_list};
 use crate::i18n::{self, tr};
 use crate::setup::Language;
@@ -31,7 +32,6 @@ const HERO_PANEL_RANGE: (f32, f32) = (200.0, 340.0);
 // Ancho para que el arbol compacto de un item como Apice (9 componentes abajo) quepa sin scroll
 const DETAIL_PANEL_SHARE: f32 = 0.46;
 const DETAIL_PANEL_RANGE: (f32, f32) = (340.0, 600.0);
-const SEARCH_CLEAR_W: f32 = 72.0;
 const LAYOUT_TOGGLE_W: f32 = 140.0;
 const OPACITY_SLIDER_W: f32 = 96.0;
 const SEARCH_MIN_W: f32 = 160.0;
@@ -86,8 +86,9 @@ fn render_top_bar(app: &mut MidwayApp, ui: &mut egui::Ui) {
                 ui.add(egui::Image::new(&app.app_logo).fit_to_exact_size(egui::Vec2::splat(APP_LOGO_SIZE)));
                 ui.label(theme::h4("Midway of Madness"));
                 ui.add_space(space::S4);
-                segmented(
+                tabs(
                     ui,
+                    TabStyle::Line,
                     &[
                         (tr("Catálogo", "Catalog"), MainView::Catalog),
                         ("Builder", MainView::Builds),
@@ -354,12 +355,8 @@ fn render_status_bar(app: &mut MidwayApp, ui: &mut egui::Ui) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Idioma de la interfaz y de los nombres de items, heroes y Recuerdos
                     let mut language = i18n::language();
-                    let options = if ui.layout().prefer_right_to_left() {
-                        [("EN", Language::English), ("ES", Language::Spanish)]
-                    } else {
-                        [("ES", Language::Spanish), ("EN", Language::English)]
-                    };
-                    segmented(ui, &options, &mut language);
+                    let options = [("ES", Language::Spanish), ("EN", Language::English)];
+                    tabs(ui, TabStyle::Segmented, &options, &mut language);
                     if language != i18n::language() {
                         app.set_language(language);
                     }
@@ -412,11 +409,8 @@ fn render_hero_panel(app: &mut MidwayApp, ui: &mut egui::Ui) {
                 ui.label(theme::caption(app.dataset.heroes.len().to_string()));
             });
             ui.add_space(space::S1_5);
-            ui.add(
-                egui::TextEdit::singleline(&mut app.hero_search)
-                    .hint_text(tr("Buscar héroe", "Search hero"))
-                    .desired_width(f32::INFINITY),
-            );
+            let search_w = ui.available_width();
+            search_field(ui, &mut app.hero_search, tr("Buscar héroe", "Search hero"), search_w);
             ui.add_space(space::S2);
 
             let all_selected = app.selected_hero_id.is_none();
@@ -618,7 +612,11 @@ fn render_souvenir_detail_panel(app: &mut MidwayApp, ui: &mut egui::Ui) {
         .as_deref()
         .and_then(|id| app.dataset.heroes.get(id));
     let scroll_id = app.selected_souvenir_id.clone().unwrap_or_default();
-    let clicked_hero = egui::ScrollArea::vertical()
+    let obtained = app
+        .selected_souvenir_id
+        .as_ref()
+        .is_some_and(|id| obtained_souvenirs(app).contains(id));
+    let nav = egui::ScrollArea::vertical()
         .id_salt(("souvenir_detail_scroll", scroll_id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -628,10 +626,14 @@ fn render_souvenir_detail_panel(app: &mut MidwayApp, ui: &mut egui::Ui) {
                 &mut app.icons,
                 app.selected_souvenir_id.as_deref(),
                 active_hero,
+                obtained,
             )
         })
         .inner;
-    if let Some(hero_id) = clicked_hero {
+    if let (Some(now_obtained), Some(id)) = (nav.set_obtained, app.selected_souvenir_id.clone()) {
+        set_souvenir_obtained(app, &id, now_obtained);
+    }
+    if let Some(hero_id) = nav.clicked_hero_id {
         app.selected_hero_id = Some(hero_id);
     }
 }
@@ -659,8 +661,9 @@ fn render_catalog(app: &mut MidwayApp, ui: &mut egui::Ui) {
             });
             ui.add_space(space::S2);
             ui.horizontal(|ui| {
-                segmented(
+                tabs(
                     ui,
+                    TabStyle::Segmented,
                     &[
                         (tr("Items", "Items"), CatalogTab::Items),
                         (tr("Recuerdos", "Souvenirs"), CatalogTab::Souvenirs),
@@ -670,27 +673,20 @@ fn render_catalog(app: &mut MidwayApp, ui: &mut egui::Ui) {
             });
             ui.add_space(space::S2);
 
-            let clear_w = if app.item_search.is_empty() { 0.0 } else { SEARCH_CLEAR_W };
             // En columnas angostas el selector de vista baja a su propia fila
-            let stacked = ui.available_width() < SEARCH_MIN_W + LAYOUT_TOGGLE_W + clear_w;
+            let stacked = ui.available_width() < SEARCH_MIN_W + LAYOUT_TOGGLE_W;
             if stacked {
                 ui.horizontal(|ui| render_layout_toggle(ui, &mut app.main_list_layout));
                 ui.add_space(space::S2);
             }
             ui.horizontal(|ui| {
                 let toggle_w = if stacked { 0.0 } else { LAYOUT_TOGGLE_W };
-                let search_w = (ui.available_width() - toggle_w - clear_w).max(space::S6);
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.item_search)
-                        .hint_text(match app.catalog_tab {
-                            CatalogTab::Items => tr("Buscar item en español o inglés", "Search item in English or Spanish"),
-                            CatalogTab::Souvenirs => tr("Buscar Recuerdo en español o inglés", "Search souvenir in English or Spanish"),
-                        })
-                        .desired_width(search_w),
-                );
-                if !app.item_search.is_empty() && ui.button(tr("Limpiar", "Clear")).clicked() {
-                    app.item_search.clear();
-                }
+                let search_w = (ui.available_width() - toggle_w).max(space::S6);
+                let hint = match app.catalog_tab {
+                    CatalogTab::Items => tr("Buscar item en español o inglés", "Search item in English or Spanish"),
+                    CatalogTab::Souvenirs => tr("Buscar Recuerdo en español o inglés", "Search souvenir in English or Spanish"),
+                };
+                search_field(ui, &mut app.item_search, hint, search_w);
                 if !stacked {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         render_layout_toggle(ui, &mut app.main_list_layout);
@@ -700,11 +696,13 @@ fn render_catalog(app: &mut MidwayApp, ui: &mut egui::Ui) {
             ui.add_space(space::S3);
 
             if app.catalog_tab == CatalogTab::Souvenirs {
+                let obtained = obtained_souvenirs(app);
                 let mut souvenir_ctx = SouvenirListContext {
                     dataset: &app.dataset,
                     icons: &mut app.icons,
                     active_hero,
                     selected_id: app.selected_souvenir_id.as_deref(),
+                    obtained: &obtained,
                     search_query: &app.item_search,
                     layout: app.main_list_layout,
                 };
@@ -761,17 +759,8 @@ fn render_matches_view(app: &mut MidwayApp, ui: &mut egui::Ui) {
                 ui.label(theme::body_sm(trf!("{} guardadas", "{} saved", app.matches.len())).color(color::MUTED_FOREGROUND));
             });
             ui.add_space(space::S2);
-            ui.horizontal(|ui| {
-                let clear_w = if app.match_search.is_empty() { 0.0 } else { SEARCH_CLEAR_W };
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.match_search)
-                        .hint_text(tr("Buscar partidas por héroe", "Search matches by hero"))
-                        .desired_width((ui.available_width() - clear_w).max(space::S6)),
-                );
-                if !app.match_search.is_empty() && ui.button(tr("Limpiar", "Clear")).clicked() {
-                    app.match_search.clear();
-                }
-            });
+            let search_w = ui.available_width();
+            search_field(ui, &mut app.match_search, tr("Buscar partidas por héroe", "Search matches by hero"), search_w);
             ui.add_space(space::S3);
             if let Some(clicked) = render_match_list(
                 ui,
@@ -814,9 +803,6 @@ fn render_matches_view(app: &mut MidwayApp, ui: &mut egui::Ui) {
 }
 
 pub fn render_layout_toggle(ui: &mut egui::Ui, layout: &mut ItemListLayout) {
-    // Siempre "Grilla | Lista" en pantalla: en layouts de derecha a izquierda se invierte el orden
-    let grid = (tr("Grilla", "Grid"), ItemListLayout::Grid);
-    let list = (tr("Lista", "List"), ItemListLayout::List);
-    let options = if ui.layout().prefer_right_to_left() { [list, grid] } else { [grid, list] };
-    segmented(ui, &options, layout);
+    let options = [(tr("Grilla", "Grid"), ItemListLayout::Grid), (tr("Lista", "List"), ItemListLayout::List)];
+    tabs(ui, TabStyle::Segmented, &options, layout);
 }

@@ -1,5 +1,7 @@
 //! Recuerdos (Souvenirs): listado por heroe o completo, y su detalle con afijos por nivel.
 
+use std::collections::BTreeSet;
+
 use eframe::egui::{self, Align2, Pos2, Rect, Sense, Stroke, Vec2, collapsing_header::CollapsingState};
 
 use crate::models::{HeroPool, MidwayDataset, SouvenirEntry};
@@ -7,11 +9,12 @@ use crate::i18n::tr;
 use crate::trf;
 use crate::tree::normalize_query;
 use crate::ui::ItemListLayout;
+use crate::ui::checklist::paint_check;
 use crate::ui::detail::{hero_chip_grid, render_ability_paragraph};
 use crate::ui::icons::{IconCache, IconFrame, draw_icon_widget, paint_framed_icon};
 use crate::ui::theme::{self, RADIUS, color, size, space};
 use crate::ui::widgets::{
-    decorate_interactive, paint_status_tag, paint_truncated, section_card, tier_chip,
+    decorate_interactive, paint_status_tag, paint_truncated, secondary_button, section_card, status_tag, tier_chip,
 };
 
 const GRID_ICON: Vec2 = Vec2::new(64.0, 47.0);
@@ -31,8 +34,18 @@ pub struct SouvenirListContext<'a> {
     pub icons: &'a mut IconCache,
     pub active_hero: Option<&'a HeroPool>,
     pub selected_id: Option<&'a str>,
+    // Recuerdos obtenidos segun el checklist
+    pub obtained: &'a BTreeSet<String>,
     pub search_query: &'a str,
     pub layout: ItemListLayout,
+}
+
+// Lo que el usuario hizo en el detalle de un Recuerdo
+#[derive(Default)]
+pub struct SouvenirDetailNav {
+    pub clicked_hero_id: Option<String>,
+    // Nuevo estado pedido para la marca de obtenido
+    pub set_obtained: Option<bool>,
 }
 
 struct Section<'a> {
@@ -118,7 +131,8 @@ fn render_section(ui: &mut egui::Ui, ctx: &mut SouvenirListContext<'_>, section:
             let (swatch, _) = ui.allocate_exact_size(Vec2::splat(SWATCH_SIZE), Sense::hover());
             ui.painter().rect_filled(swatch, 1.0, section.swatch);
             ui.label(theme::strong(&section.title, size::BODY_SM));
-            ui.label(theme::caption(section.entries.len().to_string()));
+            let obtained = section.entries.iter().filter(|s| ctx.obtained.contains(&s.id)).count();
+            ui.label(theme::caption(trf!("{} de {} obtenidos", "{} of {} obtained", obtained, section.entries.len())));
         })
         .body(|ui| {
             ui.add_space(space::S1);
@@ -159,8 +173,13 @@ fn render_grid(ui: &mut egui::Ui, ctx: &mut SouvenirListContext<'_>, entries: &[
                     Pos2::new(rect.center().x - GRID_ICON.x * 0.5, rect.top() + space::S1),
                     GRID_ICON,
                 );
+                let obtained = ctx.obtained.contains(&souvenir.id);
                 let tex = ctx.icons.get(&egui_ctx, souvenir.icon_path.as_deref());
-                paint_framed_icon(ui.painter(), icon_rect, tex, souvenir.name(), &IconFrame::new(color::CHART_4));
+                paint_framed_icon(ui.painter(), icon_rect, tex, souvenir.name(), &icon_frame(obtained));
+                // El verde va con el mismo simbolo que usa el checklist, no solo con color
+                if obtained {
+                    paint_check(ui.painter(), icon_rect, true);
+                }
                 if exclusive_hero(ctx.dataset, souvenir).is_some() {
                     paint_status_tag(
                         ui.painter(),
@@ -184,7 +203,12 @@ fn render_grid(ui: &mut egui::Ui, ctx: &mut SouvenirListContext<'_>, entries: &[
                 if resp.clicked() {
                     clicked = Some(souvenir.id.clone());
                 }
-                resp.on_hover_text(souvenir.name());
+                let hover = if obtained {
+                    format!("{}\n{}", souvenir.name(), tr("Obtenido", "Obtained"))
+                } else {
+                    souvenir.name().to_owned()
+                };
+                resp.on_hover_text(hover);
             }
         });
         ui.add_space(GRID_GAP);
@@ -205,8 +229,9 @@ fn render_rows(ui: &mut egui::Ui, ctx: &mut SouvenirListContext<'_>, entries: &[
             Pos2::new(rect.left() + space::S1_5, rect.center().y - LIST_ICON.y * 0.5),
             LIST_ICON,
         );
+        let obtained = ctx.obtained.contains(&souvenir.id);
         let tex = ctx.icons.get(&egui_ctx, souvenir.icon_path.as_deref());
-        paint_framed_icon(ui.painter(), icon_rect, tex, souvenir.name(), &IconFrame::new(color::CHART_4));
+        paint_framed_icon(ui.painter(), icon_rect, tex, souvenir.name(), &icon_frame(obtained));
 
         let text_x = icon_rect.right() + space::S2;
         let text_w = rect.right() - space::S2 - text_x;
@@ -223,9 +248,13 @@ fn render_rows(ui: &mut egui::Ui, ctx: &mut SouvenirListContext<'_>, entries: &[
             ui.painter(),
             Pos2::new(text_x, rect.center().y + 1.0),
             Align2::LEFT_TOP,
-            &ownership_summary(ctx.dataset, souvenir),
+            &if obtained {
+                format!("{} · {}", tr("Obtenido", "Obtained"), ownership_summary(ctx.dataset, souvenir))
+            } else {
+                ownership_summary(ctx.dataset, souvenir)
+            },
             theme::regular_font(size::CAPTION),
-            color::MUTED_FOREGROUND,
+            if obtained { color::SUCCESS } else { color::MUTED_FOREGROUND },
             text_w,
         );
 
@@ -234,6 +263,14 @@ fn render_rows(ui: &mut egui::Ui, ctx: &mut SouvenirListContext<'_>, entries: &[
         }
     }
     clicked
+}
+
+fn icon_frame(obtained: bool) -> IconFrame {
+    if obtained {
+        IconFrame::new(color::SUCCESS).width(2.0)
+    } else {
+        IconFrame::new(color::CHART_4)
+    }
 }
 
 fn ownership_summary(dataset: &MidwayDataset, souvenir: &SouvenirEntry) -> String {
@@ -257,19 +294,21 @@ fn exclusive_hero<'a>(dataset: &'a MidwayDataset, souvenir: &SouvenirEntry) -> O
     }
 }
 
-// Devuelve el heroe clicado en el detalle, si lo hubo
+// `obtained`: el Recuerdo elegido esta marcado en el checklist
 pub fn render_souvenir_detail(
     ui: &mut egui::Ui,
     dataset: &MidwayDataset,
     icons: &mut IconCache,
     souvenir_id: Option<&str>,
     active_hero: Option<&HeroPool>,
-) -> Option<String> {
+    obtained: bool,
+) -> SouvenirDetailNav {
+    let mut nav = SouvenirDetailNav::default();
     let Some(souvenir) = souvenir_id.and_then(|id| dataset.souvenirs.get(id)) else {
         ui.add_space(space::S6);
         ui.label(theme::h4(tr("Elige un Recuerdo", "Pick a souvenir")));
         ui.label(theme::caption(tr("Verás su efecto, sus afijos por nivel y qué héroes lo tienen.", "You will see its effect, its affixes per level and which heroes have it.")));
-        return None;
+        return nav;
     };
 
     ui.horizontal_top(|ui| {
@@ -291,6 +330,9 @@ pub fn render_souvenir_detail(
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = space::S1_5;
                 tier_chip(ui, tr("Recuerdo", "Souvenir"), color::CHART_4);
+                if obtained {
+                    status_tag(ui, tr("Obtenido", "Obtained"), color::SUCCESS, color::SUCCESS_FOREGROUND);
+                }
                 if let Some(hero) = active_hero {
                     let relation = if exclusive_hero(dataset, souvenir).is_some_and(|h| h.id == hero.id) {
                         Some(trf!("Exclusivo de {}", "Exclusive to {}", hero.name()))
@@ -308,6 +350,20 @@ pub fn render_souvenir_detail(
             });
         });
     });
+    ui.add_space(space::S3);
+
+    let mark_text = if obtained {
+        tr("Quitar marca de obtenido", "Unmark as obtained")
+    } else {
+        tr("Marcar como obtenido", "Mark as obtained")
+    };
+    if ui
+        .add(secondary_button(mark_text))
+        .on_hover_text(tr("Es la misma marca de la pestaña Checklist", "It is the same mark as in the Checklist tab"))
+        .clicked()
+    {
+        nav.set_obtained = Some(!obtained);
+    }
     ui.add_space(space::S3);
 
     if !souvenir.description().is_empty() {
@@ -345,7 +401,6 @@ pub fn render_souvenir_detail(
         ui.add_space(space::S2);
     }
 
-    let mut clicked_hero = None;
     if !souvenir.hero_ids.is_empty() {
         let title = match exclusive_hero(dataset, souvenir) {
             Some(hero) => trf!("Exclusivo de {}", "Exclusive to {}", hero.name()),
@@ -354,7 +409,7 @@ pub fn render_souvenir_detail(
         section_card(ui, &title, |ui| {
             let active = active_hero.map(|h| h.id.as_str());
             if let Some(hero) = hero_chip_grid(ui, dataset, icons, &souvenir.hero_ids, active) {
-                clicked_hero = Some(hero);
+                nav.clicked_hero_id = Some(hero);
             }
         });
         ui.add_space(space::S2);
@@ -364,11 +419,11 @@ pub fn render_souvenir_detail(
         section_card(ui, &title, |ui| {
             let active = active_hero.map(|h| h.id.as_str());
             if let Some(hero) = hero_chip_grid(ui, dataset, icons, &souvenir.flex_hero_ids, active) {
-                clicked_hero = Some(hero);
+                nav.clicked_hero_id = Some(hero);
             }
         });
     }
-    clicked_hero
+    nav
 }
 
 fn render_affix_table(ui: &mut egui::Ui, souvenir: &SouvenirEntry) {

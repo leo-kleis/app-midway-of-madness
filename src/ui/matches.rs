@@ -100,7 +100,15 @@ pub fn render_match_list(
     let query = normalize_query(search);
     let visible: Vec<&MatchRecord> = matches
         .iter()
-        .filter(|m| query.is_empty() || fold_for_search(&hero_display(dataset, m).0).contains(&query))
+        .filter(|m| {
+            // El heroe se busca por su nombre en los dos idiomas; uno que ya no esta en los
+            // datos, por el nombre con que se muestra
+            query.is_empty()
+                || match find_hero_by_internal_name(dataset, &m.hero) {
+                    Some(hero) => hero.search_key.contains(&query),
+                    None => fold_for_search(&hero_display(dataset, m).0).contains(&query),
+                }
+        })
         .collect();
 
     let mut clicked = None;
@@ -267,7 +275,8 @@ pub fn render_match_detail(
     section_card(ui, tr("Resumen", "Summary"), |ui| {
         let rows: Vec<(&str, String)> = vec![
             (tr("Nivel del héroe", "Hero level"), record.hero_level.to_string()),
-            (tr("Asesinatos / muertes / asistencias", "Kills / deaths / assists"), format!("{} / {} / {}", record.kills, record.deaths, record.assists)),
+            // En este modo se juega contra el entorno: solo las muertes dicen algo
+            (tr("Muertes", "Deaths"), record.deaths.to_string()),
             (tr("Oro ganado (sin ventas)", "Gold earned (excluding sales)"), theme::format_gold(record.gold_earned)),
             (tr("Oro por minuto", "Gold per minute"), record.gpm.to_string()),
             (tr("Experiencia por minuto", "Experience per minute"), record.xpm.to_string()),
@@ -316,7 +325,7 @@ pub fn render_match_detail(
             let egui_ctx = ui.ctx().clone();
             for (idx, event) in record.items.iter().enumerate() {
                 // Los componentes combinados se muestran dentro de la linea del item armado
-                if combined_into.contains_key(&idx) {
+                if combined_into.contains_key(&idx) || is_hidden_item(dataset, &event.item) {
                     continue;
                 }
                 let item = dataset.items.get(&event.item);
@@ -455,7 +464,7 @@ fn paint_inventory_slot(
     backpack: bool,
 ) {
     let (rect, resp) = ui.allocate_exact_size(slot_size, Sense::hover());
-    if id.is_empty() {
+    if id.is_empty() || is_hidden_item(dataset, id) {
         ui.painter().rect(rect, RADIUS, color::MUTED, Stroke::new(1.0, color::BORDER), egui::StrokeKind::Inside);
         return;
     }
@@ -679,6 +688,15 @@ fn event_label(names: &PlayerNames<'_>, event: &Value) -> String {
 
 // Nombre e icono de un item de una partida: del catalogo o, si no esta ahi (el Huevo fragil), de
 // los items del evento
+// Items que el juego trae sin icono (definiciones a medio hacer): la app no los muestra
+fn is_hidden_item(dataset: &MidwayDataset, id: &str) -> bool {
+    match (dataset.items.get(id), dataset.event_items.get(id)) {
+        (Some(item), _) => item.icon_path.is_none(),
+        (None, Some(item)) => item.icon_path.is_none(),
+        (None, None) => false,
+    }
+}
+
 fn item_visual<'a>(dataset: &'a MidwayDataset, id: &str) -> (String, Option<&'a str>) {
     if let Some(item) = dataset.items.get(id) {
         (item.name().to_owned(), item.icon_path.as_deref())

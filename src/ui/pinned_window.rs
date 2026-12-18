@@ -8,7 +8,7 @@ use crate::ui::craft_tree::{
     TreeGeometry, TreeRenderOptions, measure_tree_canvas_size, render_visual_craft_tree,
 };
 use crate::ui::theme::{self, RADIUS, color, size, space};
-use crate::ui::widgets::{secondary_button, segmented, segmented_width, window_drag_area, window_resize_grip};
+use crate::ui::widgets::{TabStyle, secondary_button, tabs, tabs_width, window_drag_area, window_resize_grip};
 
 // La barra superior no escala; se reserva su alto aunque este oculta (modo F7) para que el
 // arbol no salte de lugar al alternar
@@ -197,10 +197,10 @@ pub fn render_pinned_windows(app: &mut MidwayApp, ctx: &egui::Context) {
                                 if recipe_count > 1 {
                                     let labels = route_labels(&app.dataset, item);
                                     let names: Vec<&str> = labels.iter().map(String::as_str).collect();
-                                    if segmented_width(ui, &names) <= ui.available_width() {
+                                    if tabs_width(ui, TabStyle::Segmented, &names) <= ui.available_width() {
                                         let options: Vec<(&str, usize)> =
                                             names.iter().enumerate().map(|(i, name)| (*name, i)).collect();
-                                        segmented(ui, &options, &mut route);
+                                        tabs(ui, TabStyle::Segmented, &options, &mut route);
                                     } else {
                                         route_cycle_button(ui, &names, &mut route);
                                     }
