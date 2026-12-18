@@ -41,9 +41,12 @@ const COMPACT_COMPONENT_ICON: Vec2 = Vec2::new(28.0, 20.0);
 const PANEL_TITLE_H: f32 = 22.0;
 const PANEL_PADDING: f32 = space::S3;
 const OFFER_ICON: Vec2 = Vec2::new(30.0, 22.0);
-// Linea que avisa que el item ofrecido es parte de la build
-const BUILD_LINE_H: f32 = 24.0;
 const BUILD_BORDER: f32 = 2.0;
+// Contorno sobre el item que ofrece la tienda del juego cuando es parte de la build: va por
+// fuera del icono, para no taparlo
+const SHOP_MARK_BORDER: f32 = 3.0;
+const SHOP_MARK_GAP: f32 = 3.0;
+const SHOP_MARK_TAG_PADDING: Vec2 = Vec2::new(6.0, 2.0);
 
 // Lo que comparten todos los paneles de un frame
 struct PanelContext<'a> {
@@ -134,8 +137,8 @@ fn render_shop_panels(app: &mut MidwayApp, ui: &mut egui::Ui, reading: &ShopRead
             .limited_offers
             .iter()
             .map(|id| (id, upgrades_for(app, std::slice::from_ref(id), hero.as_ref())))
-            // Una oferta sin mejoras para el heroe no aporta nada, salvo que sea de su build
-            .filter(|(id, upgrades)| !upgrades.is_empty() || app.build_plan.to_buy.contains(*id))
+            // Una oferta sin mejoras para el heroe no aporta nada: no se muestra
+            .filter(|(_, upgrades)| !upgrades.is_empty())
             .collect();
         if !groups.is_empty() {
             let mut panel = PanelContext {
@@ -151,17 +154,15 @@ fn render_shop_panels(app: &mut MidwayApp, ui: &mut egui::Ui, reading: &ShopRead
 
     for (i, offered) in reading.offered.iter().enumerate() {
         let upgrades = upgrades_for(app, std::slice::from_ref(offered), hero.as_ref());
-        let in_build = app.build_plan.to_buy.contains(offered);
-        // Sin mejoras para el heroe (por ejemplo Aghanim) la columna queda sin panel, salvo que
-        // el item ofrecido sea de su build
-        if upgrades.is_empty() && !in_build {
+        // Sin mejoras para el heroe (por ejemplo Aghanim) la columna queda sin panel
+        if upgrades.is_empty() {
             continue;
         }
         let center = layout.column_center(i);
         let area = ScreenBox { x: center - COLUMN_PANEL_W / 2, y: COLUMN_PANEL_TOP, w: COLUMN_PANEL_W, h: COLUMN_PANEL_H };
         let area_rect = to_rect(area);
         let density = Density::for_space(upgrades.len(), area_rect.height());
-        let rect = panel_rect(area_rect, upgrades.len(), density, in_build);
+        let rect = panel_rect(area_rect, upgrades.len(), density);
         let mut panel = PanelContext {
             dataset: &app.dataset,
             icons: &mut app.icons,
@@ -169,8 +170,33 @@ fn render_shop_panels(app: &mut MidwayApp, ui: &mut egui::Ui, reading: &ShopRead
             owned: &app.gsi_snapshot.owned_items,
             to_buy: &app.build_plan.to_buy,
         };
-        render_panel(ui, rect, &mut panel, &upgrades, density, in_build);
+        render_panel(ui, rect, &mut panel, &upgrades, density);
     }
+
+    // Encima de todo: el contorno sobre los items de la tienda que son parte de la build
+    let to_buy = &app.build_plan.to_buy;
+    let columns = reading.offered.iter().enumerate().map(|(i, id)| (id, reading.offered_box(i)));
+    let offers = reading.limited_offers.iter().zip(reading.limited_offer_boxes.iter().copied());
+    for (item_id, screen_box) in columns.chain(offers) {
+        if to_buy.contains(item_id) {
+            paint_build_outline(ui.painter(), to_rect(screen_box));
+        }
+    }
+}
+
+// Contorno azul alrededor del icono del juego, con la palabra encima: el color nunca va solo
+fn paint_build_outline(painter: &egui::Painter, icon: Rect) {
+    let outline = icon.expand(SHOP_MARK_GAP + SHOP_MARK_BORDER * 0.5);
+    painter.rect_stroke(outline, RADIUS, Stroke::new(SHOP_MARK_BORDER, color::INFO), egui::StrokeKind::Middle);
+
+    let text = painter.layout_no_wrap(BUILD_MARK_WORD.to_owned(), theme::semibold_font(size::CAPTION), color::INFO_FOREGROUND);
+    let tag_size = text.size() + SHOP_MARK_TAG_PADDING * 2.0;
+    let tag = Rect::from_min_size(
+        Pos2::new(outline.center().x - tag_size.x * 0.5, outline.top() - tag_size.y),
+        tag_size,
+    );
+    painter.rect_filled(tag, RADIUS, color::INFO);
+    painter.galley(tag.min + SHOP_MARK_TAG_PADDING, text, color::INFO_FOREGROUND);
 }
 
 // Mejoras que el heroe puede conseguir, las mas cercanas primero (como las miniaturas del juego)
@@ -208,12 +234,10 @@ fn upgrades_for(app: &MidwayApp, offered: &[String], hero: Option<&crate::models
 }
 
 // El panel se apoya en el borde inferior del espacio libre y sube lo que necesita; si hay muchas
-// mejoras puede pasar del espacio libre hacia arriba, porque mostrarlas todas manda. Se llama
-// con al menos una mejora o con el aviso de la build
-fn panel_rect(area: Rect, total: usize, density: Density, in_build: bool) -> Rect {
-    let title_h = if total > 0 { PANEL_TITLE_H } else { 0.0 };
-    let build_h = if in_build { BUILD_LINE_H } else { 0.0 };
-    let height = build_h + title_h + total as f32 * density.block_height() + PANEL_PADDING * 2.0;
+// mejoras puede pasar del espacio libre hacia arriba, porque mostrarlas todas manda. Solo se
+// llama con al menos una mejora
+fn panel_rect(area: Rect, total: usize, density: Density) -> Rect {
+    let height = PANEL_TITLE_H + total as f32 * density.block_height() + PANEL_PADDING * 2.0;
     Rect::from_min_max(Pos2::new(area.left(), area.bottom() - height), area.max)
 }
 
@@ -230,22 +254,7 @@ fn component_border(have: bool, buyable: bool, in_build: bool) -> Color32 {
     }
 }
 
-// Aviso de que el item ofrecido es parte de la build: la palabra y su explicacion
-fn render_build_line(ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        status_tag(ui, BUILD_MARK_WORD, color::INFO, color::INFO_FOREGROUND);
-        ui.add(egui::Label::new(theme::caption(tr("Es parte de tu build", "Part of your build"))).truncate());
-    });
-}
-
-fn render_panel(
-    ui: &mut egui::Ui,
-    rect: Rect,
-    panel: &mut PanelContext,
-    upgrades: &[Upgrade],
-    density: Density,
-    in_build: bool,
-) {
+fn render_panel(ui: &mut egui::Ui, rect: Rect, panel: &mut PanelContext, upgrades: &[Upgrade], density: Density) {
     let p = color::POPOVER;
     ui.painter().rect(
         rect,
@@ -257,12 +266,7 @@ fn render_panel(
     let inner = rect.shrink(PANEL_PADDING);
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(space::S2, space::S1);
-        if in_build {
-            render_build_line(ui);
-        }
-        if !upgrades.is_empty() {
-            ui.label(theme::caption(tr("Se puede armar", "Can build")));
-        }
+        ui.label(theme::caption(tr("Se puede armar", "Can build")));
         for upgrade in upgrades {
             match density {
                 Density::Full => render_upgrade(ui, panel, upgrade),
@@ -315,9 +319,6 @@ fn render_offer_header(ui: &mut egui::Ui, panel: &mut PanelContext, offer_id: &s
         paint_framed_icon(ui.painter(), rect, tex, name, &IconFrame::new(color::PRIMARY).width(COMPONENT_BORDER));
         ui.add(egui::Label::new(egui::RichText::new(name).font(theme::semibold_font(size::BODY_SM)).color(color::PRIMARY)).wrap());
     });
-    if panel.to_buy.contains(offer_id) {
-        render_build_line(ui);
-    }
 }
 
 fn render_upgrade(ui: &mut egui::Ui, panel: &mut PanelContext, upgrade: &Upgrade) {

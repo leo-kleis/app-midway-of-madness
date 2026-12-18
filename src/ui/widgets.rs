@@ -31,6 +31,31 @@ pub fn truncated_galley(
     painter.layout_job(job)
 }
 
+// Palabra de estado de un item comprado, con su forma corta para los espacios angostos
+#[derive(Clone, Copy)]
+pub struct StateWord {
+    pub full: &'static str,
+    pub short: &'static str,
+}
+
+impl StateWord {
+    // Esta en el inventario
+    pub fn inventory() -> Self {
+        Self { full: tr("Inventario", "Inventory"), short: tr("Inv.", "Inv.") }
+    }
+
+    // Se compro y quedo dentro de un item armado que esta en el inventario
+    pub fn crafted() -> Self {
+        Self { full: tr("Armado", "Crafted"), short: tr("Arm.", "Craft.") }
+    }
+
+    // La palabra completa si cabe en `max_width`; si no, la corta
+    pub fn fitting(self, painter: &Painter, font: FontId, max_width: f32) -> &'static str {
+        let width = painter.layout_no_wrap(self.full.to_owned(), font, Color32::PLACEHOLDER).size().x;
+        if width <= max_width { self.full } else { self.short }
+    }
+}
+
 pub fn paint_truncated(
     painter: &Painter,
     anchor: Pos2,

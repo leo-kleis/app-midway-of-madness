@@ -12,7 +12,7 @@ use crate::tree::CraftTreeNode;
 use crate::ui::item_list::BUILD_MARK_WORD;
 use crate::ui::icons::{IconCache, IconFrame, paint_framed_icon};
 use crate::ui::theme::{self, RADIUS_SM, color, size};
-use crate::ui::widgets::{decorate_interactive, paint_truncated};
+use crate::ui::widgets::{StateWord, decorate_interactive, paint_truncated};
 
 const TREE_PADDING: f32 = 8.0;
 const CONNECTOR_WIDTH: f32 = 2.0;
@@ -321,10 +321,11 @@ impl GraphicCtx<'_, '_> {
         let geo = *self.geometry;
         let marked = self.is_marked(&kind);
         let egui_ctx = self.ui.ctx().clone();
-        let (title, sub, sub_color, sub_font, frame, icon_path) = match kind {
+        let (title, sub, state_word, sub_color, sub_font, frame, icon_path) = match kind {
             NodeKind::RecipeScroll { cost, used, buy } => (
                 tr("Receta", "Recipe").to_owned(),
-                if used { tr("Usada", "Used").to_owned() } else { theme::format_gold(cost) },
+                if used { StateWord::crafted().full.to_owned() } else { theme::format_gold(cost) },
+                used.then(StateWord::crafted),
                 if used {
                     color::SUCCESS
                 } else if buy {
@@ -345,7 +346,7 @@ impl GraphicCtx<'_, '_> {
             NodeKind::Item(node) => {
                 let entry = self.dataset.items.get(&node.item_id);
                 let owned = node.owned_in_inventory || node.used_in_owned;
-                let owned_word = if node.used_in_owned { tr("Usado", "Used") } else { tr("Tienes", "Owned") };
+                let owned_word = if node.used_in_owned { StateWord::crafted() } else { StateWord::inventory() };
                 let buy = !owned && self.options.is_to_buy(&node.item_id);
                 let frame = if owned {
                     IconFrame::new(color::SUCCESS).width(2.0)
@@ -358,7 +359,8 @@ impl GraphicCtx<'_, '_> {
                 };
                 (
                     node.display_name.clone(),
-                    if owned { owned_word.to_owned() } else { theme::format_gold(node.cost) },
+                    if owned { owned_word.full.to_owned() } else { theme::format_gold(node.cost) },
+                    owned.then_some(owned_word),
                     if owned {
                         color::SUCCESS
                     } else if buy {
@@ -388,6 +390,11 @@ impl GraphicCtx<'_, '_> {
         painter.rect_filled(plate, RADIUS_SM, color::POPOVER);
         painter.rect_stroke(plate, RADIUS_SM, Stroke::new(1.0, color::BORDER), egui::StrokeKind::Inside);
         let text_w = plate.width() - geo.plate_inset;
+        // La palabra de estado se acorta si la placa es angosta, en vez de cortarse con puntos
+        let sub = match state_word {
+            Some(word) => word.fitting(painter, sub_font.clone(), text_w).to_owned(),
+            None => sub,
+        };
         // La marca lleva su palabra junto al oro cuando la placa tiene ancho para las dos
         let sub = if marked {
             let with_word = format!("{BUILD_MARK_WORD} {sub}");

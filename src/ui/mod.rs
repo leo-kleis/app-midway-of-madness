@@ -26,7 +26,7 @@ use global_hotkey::GlobalHotKeyManager;
 
 use crate::gsi::GsiState;
 use crate::i18n;
-use crate::models::{DATASET_SCHEMA_VERSION, MidwayDataset};
+use crate::models::{DATASET_SCHEMA_VERSION, MidwayDataset, SourceFingerprint};
 use crate::history::{HistorySignal, MatchRecord, list_matches};
 use crate::shop::{
     PendingIcons, ShopReading, exclude_windows_from_capture, icon_references, remove_window_outline,
@@ -93,6 +93,9 @@ pub enum ChecklistFilter {
 // Espera tras el ultimo cambio antes de escribir las preferencias (arrastrar una ventana
 // genera un cambio por frame)
 const PREFS_SAVE_DELAY: Duration = Duration::from_millis(1000);
+// Tiempo minimo entre dos busquedas de actualizaciones al terminar una partida: la senal de
+// Dota puede cortarse y volver varias veces en la misma partida
+const POST_MATCH_CHECK_INTERVAL: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemListLayout {
@@ -216,6 +219,7 @@ pub struct MidwayApp {
     gsi_raw: GsiState,
     gsi_stale: bool,
     was_in_match: bool,
+    last_post_match_check: Option<Instant>,
     root_frames_rendered: u64,
     last_gsi_hero: Option<String>,
     last_applied_click_through: bool,
@@ -249,6 +253,15 @@ pub struct HotkeySetup {
     pub status: HotkeyStatus,
 }
 
+// Huella de las fuentes con que se extrajo el dataset. Uno escrito por otra version del extractor
+// se usa igual, pero se trata como desactualizado para que se vuelva a extraer en segundo plano
+fn saved_fingerprint(dataset: &MidwayDataset) -> Option<SourceFingerprint> {
+    dataset
+        .source_fingerprint
+        .clone()
+        .filter(|_| dataset.schema_version == DATASET_SCHEMA_VERSION)
+}
+
 impl MidwayApp {
     pub fn new(ctx: &egui::Context, dataset: MidwayDataset, parts: StartParts) -> Self {
         let StartParts {
@@ -271,13 +284,7 @@ impl MidwayApp {
         };
         let mut icons = IconCache::new(env.data_root.clone());
         icons.preload_dataset(ctx, &dataset);
-        // Un dataset escrito por otra version del extractor se usa igual, pero se trata como
-        // desactualizado para que se vuelva a extraer en segundo plano
-        let saved_fingerprint = dataset
-            .source_fingerprint
-            .clone()
-            .filter(|_| dataset.schema_version == DATASET_SCHEMA_VERSION);
-        let update = spawn_check(saved_fingerprint, env.dota_dir.clone(), ctx.clone());
+        let update = spawn_check(saved_fingerprint(&dataset), env.dota_dir.clone(), ctx.clone());
         let shop_active = Arc::new(AtomicBool::new(false));
         let shop_reading = Arc::new(Mutex::new(None));
         let shop_icons: PendingIcons = Arc::new(Mutex::new(None));
@@ -382,6 +389,7 @@ impl MidwayApp {
             gsi_raw: GsiState::default(),
             gsi_stale: false,
             was_in_match: false,
+            last_post_match_check: None,
             root_frames_rendered: 0,
             last_gsi_hero: None,
             last_applied_click_through: false,
@@ -390,6 +398,24 @@ impl MidwayApp {
             cached_reachable_overlay_hero: first_hero,
             cached_reachable_overlay: initial_reachable,
             available_items,
+        }
+    }
+
+    // Al terminar una partida: busca datos nuevos de Dota y una version nueva de la app, sin
+    // pisar una busqueda, descarga o aviso que ya este en curso
+    fn check_updates_after_match(&mut self, ctx: &egui::Context) {
+        if self.last_post_match_check.is_some_and(|at| at.elapsed() < POST_MATCH_CHECK_INTERVAL) {
+            return;
+        }
+        self.last_post_match_check = Some(Instant::now());
+        if matches!(self.update, UpdateState::UpToDate | UpdateState::Updated | UpdateState::Failed(_)) {
+            self.update = spawn_check(saved_fingerprint(&self.dataset), self.env.dota_dir.clone(), ctx.clone());
+        }
+        if matches!(
+            self.app_update,
+            AppUpdateState::UpToDate | AppUpdateState::Latest | AppUpdateState::CheckFailed(_)
+        ) {
+            self.app_update = spawn_app_update_check(ctx.clone(), false);
         }
     }
 
@@ -782,6 +808,9 @@ impl MidwayApp {
                 self.overlay_click_through = false;
                 self.overlay_hero_override = None;
             }
+        }
+        if !in_midway_now && self.was_in_match {
+            self.check_updates_after_match(ctx);
         }
         self.was_in_match = in_midway_now;
 

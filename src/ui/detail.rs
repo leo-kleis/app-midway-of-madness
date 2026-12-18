@@ -54,7 +54,7 @@ pub struct DetailContext<'a> {
     // Items que el evento ofrece a algun heroe: "Se usa para armar" no lista otros
     pub available: &'a BTreeSet<String>,
     pub compact: bool,
-    // Oro y "Tienes" del encabezado: solo en el overlay; la ventana principal es la vista general
+    // Oro y "En inventario" del encabezado: solo en el overlay; la ventana principal es la vista general
     // del catalogo. En el arbol, el overlay pliega lo que ya tienes y la ventana principal lo
     // muestra con todos sus componentes
     pub show_match_info: bool,
@@ -213,7 +213,7 @@ fn render_header(
                 ui.spacing_mut().item_spacing.x = space::S1_5;
                 tier_chip(ui, theme::item_tier_label(item), theme::item_tier_color(item));
                 if progress.already_owned {
-                    status_tag(ui, tr("Tienes", "Owned"), color::SUCCESS, color::SUCCESS_FOREGROUND);
+                    status_tag(ui, tr("En inventario", "In inventory"), color::SUCCESS, color::SUCCESS_FOREGROUND);
                 } else if !buildable {
                     status_tag(ui, tr("No armable con este héroe", "Not buildable with this hero"), color::DESTRUCTIVE, color::DESTRUCTIVE_FOREGROUND);
                 }

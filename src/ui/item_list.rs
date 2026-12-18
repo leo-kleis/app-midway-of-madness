@@ -9,7 +9,7 @@ use crate::tree::{CraftProgress, is_item_buildable_for_hero, item_matches_query,
 use crate::ui::ItemListLayout;
 use crate::ui::icons::{IconCache, IconFrame, paint_framed_icon};
 use crate::ui::theme::{self, RADIUS, color, size, space};
-use crate::ui::widgets::{decorate_interactive, paint_progress_bar, paint_truncated};
+use crate::ui::widgets::{StateWord, decorate_interactive, paint_progress_bar, paint_truncated};
 
 const GRID_ICON: Vec2 = Vec2::new(64.0, 47.0);
 const GRID_ICON_COMPACT: Vec2 = Vec2::new(52.0, 38.0);
@@ -32,7 +32,8 @@ pub struct ItemListContext<'a> {
     pub hero_reachable: &'a BTreeSet<String>,
     pub progress: &'a HashMap<String, CraftProgress>,
     pub inventory_order: &'a [String],
-    // Componentes que quedaron dentro de un item armado que tienes: se marcan como usados
+    // Componentes que quedaron dentro de un item armado que tienes: se marcan como armados en
+    // su propia seccion, no en la del inventario
     pub used_items: &'a BTreeSet<String>,
     // Items de la build que faltan, en su orden: van en una seccion propia arriba
     pub build_pending: &'a [String],
@@ -76,12 +77,12 @@ impl Row<'_> {
         self.mark.filter(|_| self.buildable && self.bought_label().is_none())
     }
 
-    // Palabra que acompana al verde: en el inventario, o ya gastado en un item armado
-    fn bought_label(&self) -> Option<&'static str> {
+    // Palabra que acompana al verde: en el inventario, o dentro de un item armado
+    fn bought_label(&self) -> Option<StateWord> {
         if self.progress.already_owned {
-            Some(tr("Tienes", "Owned"))
+            Some(StateWord::inventory())
         } else if self.used {
-            Some(tr("Usado", "Used"))
+            Some(StateWord::crafted())
         } else {
             None
         }
@@ -134,16 +135,6 @@ fn build_sections<'a>(ctx: &ItemListContext<'a>, query: &str) -> Vec<Section<'a>
     for id in ctx.inventory_order {
         if seen.insert(id.as_str())
             && let Some(item) = ctx.dataset.items.get(id)
-            && item_matches_query(item, query)
-        {
-            inventory.push(item);
-        }
-    }
-    // Despues de lo que tienes, lo que compraste y quedo dentro de un item armado
-    for id in ctx.used_items {
-        if seen.insert(id.as_str())
-            && let Some(item) = ctx.dataset.items.get(id)
-            && !item.is_recipe()
             && item_matches_query(item, query)
         {
             inventory.push(item);
@@ -370,8 +361,9 @@ fn paint_cell_footer(ui: &egui::Ui, row: &Row<'_>, center: Pos2, max_width: f32)
             theme::mono_font(size::CAPTION),
             color::MUTED_FOREGROUND,
         )
-    } else if let Some(label) = row.bought_label() {
-        (label.to_owned(), theme::semibold_font(size::CAPTION), color::SUCCESS)
+    } else if let Some(word) = row.bought_label() {
+        let font = theme::semibold_font(size::CAPTION);
+        (word.fitting(painter, font.clone(), max_width).to_owned(), font, color::SUCCESS)
     } else if let Some(mark) = row.pending_mark() {
         (mark.label.to_owned(), theme::semibold_font(size::CAPTION), color::INFO)
     } else if progress.owned_components > 0 {
@@ -415,8 +407,8 @@ fn render_list_row(
     let progress = &row.progress;
     let (state_text, state_color) = if !row.buildable {
         (tr("No armable", "Not buildable").to_owned(), color::DESTRUCTIVE)
-    } else if let Some(label) = row.bought_label() {
-        (label.to_owned(), color::SUCCESS)
+    } else if let Some(word) = row.bought_label() {
+        (word.full.to_owned(), color::SUCCESS)
     } else if let Some(mark) = row.pending_mark() {
         let detail = if progress.owned_components > 0 {
             trf!("{}/{} componentes, faltan {}", "{}/{} components, {} left", progress.owned_components, progress.total_components, theme::format_gold(progress.remaining_gold))
@@ -481,7 +473,7 @@ fn item_tooltip(ui: &mut egui::Ui, row: &Row<'_>) {
         ui.label(theme::body_sm(tr("No armable con el héroe actual", "Not buildable with the current hero")).color(color::DESTRUCTIVE));
     } else if row.used && !row.progress.already_owned {
         ui.label(
-            theme::body_sm(tr("Lo compraste y quedó dentro de un item que tienes", "You bought it and it is inside an item you own"))
+            theme::body_sm(tr("Armado: quedó dentro de un item de tu inventario", "Crafted: it is inside an item in your inventory"))
                 .color(color::SUCCESS),
         );
     } else if row.progress.owned_components > 0 && !row.progress.already_owned {

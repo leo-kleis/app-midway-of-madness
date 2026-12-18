@@ -101,9 +101,16 @@ pub struct ShopReading {
     // Item ofrecido en cada columna, de izquierda a derecha
     pub offered: Vec<String>,
     pub limited_offers: Vec<String>,
+    // Donde esta en pantalla el icono de cada oferta por tiempo limitado, en el mismo orden
+    pub limited_offer_boxes: Vec<ScreenBox>,
 }
 
 impl ShopReading {
+    // Donde esta en pantalla el icono del item ofrecido en una columna
+    pub fn offered_box(&self, column: usize) -> ScreenBox {
+        self.layout.header_box(column)
+    }
+
     // Copias de cada item que se pueden comprar ahora en la tienda
     pub fn for_sale_counts(&self) -> BTreeMap<String, usize> {
         let mut counts = BTreeMap::new();
@@ -160,12 +167,12 @@ impl ShopRecognizer {
                 Some(before) if same_shop_partly_covered(&seen, &before.offered) => before.offered.clone(),
                 _ => seen.into_iter().collect::<Option<Vec<String>>>()?,
             };
-            let limited_offers = layout
+            let (limited_offers, limited_offer_boxes) = layout
                 .offers
                 .iter()
-                .filter_map(|b| self.identify(frame, *b, OFFER_INSET))
-                .collect();
-            Some(ShopReading { layout: *layout, offered, limited_offers })
+                .filter_map(|b| self.identify(frame, *b, OFFER_INSET).map(|id| (id, *b)))
+                .unzip();
+            Some(ShopReading { layout: *layout, offered, limited_offers, limited_offer_boxes })
         })
     }
 
