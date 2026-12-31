@@ -1,6 +1,7 @@
 // `unsafe` solo se permite en shop::capture, que llama a la API de Windows
 #![deny(unsafe_code)]
 
+pub mod changelog;
 pub mod extractor;
 pub mod freshness;
 pub mod gsi;

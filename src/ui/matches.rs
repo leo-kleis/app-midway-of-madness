@@ -51,7 +51,7 @@ pub fn format_date(unix: i64) -> String {
     let Some(t) = local_parts(unix) else {
         return String::new();
     };
-    let month = (t.month.clamp(1, 12) - 1) as usize;
+    let day = format_day(t.year, t.month, t.day);
     if is_english() {
         let (hour12, suffix) = match t.hour {
             0 => (12, "AM"),
@@ -59,9 +59,19 @@ pub fn format_date(unix: i64) -> String {
             12 => (12, "PM"),
             h => (h - 12, "PM"),
         };
-        format!("{} {}, {}, {}:{:02} {}", MONTHS_EN[month], t.day, t.year, hour12, t.minute, suffix)
+        format!("{day}, {hour12}:{:02} {suffix}", t.minute)
     } else {
-        format!("{} {} {}, {:02}:{:02}", t.day, MONTHS_ES[month], t.year, t.hour, t.minute)
+        format!("{day}, {:02}:{:02}", t.hour, t.minute)
+    }
+}
+
+// Fecha sin hora: "30 dic 2026" o "Dec 30, 2026"
+pub fn format_day(year: i16, month: i8, day: i8) -> String {
+    let month = (month.clamp(1, 12) - 1) as usize;
+    if is_english() {
+        format!("{} {day}, {year}", MONTHS_EN[month])
+    } else {
+        format!("{day} {} {year}", MONTHS_ES[month])
     }
 }
 

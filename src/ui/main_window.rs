@@ -21,7 +21,11 @@ use crate::updater::CURRENT_VERSION;
 use crate::ui::{CatalogTab, ChecklistFilter, GsiNotice, ItemListLayout, MainView, MidwayApp, OVERLAY_OPACITY_RANGE};
 
 const APP_LOGO_SIZE: f32 = 24.0;
-const STATUS_BAR_ROOMY_W: f32 = 1200.0;
+// Ancho de la barra inferior para que quepa todo, y para que quepa todo menos la pista de F6
+const STATUS_BAR_ROOMY_W: f32 = 1260.0;
+const STATUS_BAR_COMPACT_W: f32 = 1080.0;
+// Lo que ocupan el conteo de arboles fijados y su boton
+const STATUS_BAR_PINNED_W: f32 = 220.0;
 const HERO_CARD_MIN_W: f32 = 96.0;
 const HERO_CARD_MAX_W: f32 = 150.0;
 const HERO_PORTRAIT_RATIO: f32 = 9.0 / 16.0;
@@ -58,6 +62,7 @@ pub fn render_main_window(app: &mut MidwayApp, ui: &mut egui::Ui) {
         MainView::Matches => render_matches_view(app, ui),
         MainView::Checklist => crate::ui::checklist::render_checklist_view(app, ui),
     }
+    crate::ui::whats_new::render_whats_new(app, ui.ctx());
 }
 
 fn bar_frame() -> egui::Frame {
@@ -328,7 +333,10 @@ fn render_status_bar(app: &mut MidwayApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 // El boton de la barra superior ya nombra F6: en ventanas angostas esta pista cede
                 // su lugar a los controles de la derecha
-                if ui.available_width() >= STATUS_BAR_ROOMY_W {
+                let pinned_w = if app.pinned_items.is_empty() { 0.0 } else { STATUS_BAR_PINNED_W };
+                let room = ui.available_width() - pinned_w;
+                let compact = room < STATUS_BAR_COMPACT_W;
+                if room >= STATUS_BAR_ROOMY_W {
                     ui.label(theme::caption(tr("F6 muestra u oculta el overlay", "F6 shows or hides the overlay")));
                     ui.add_space(space::S4);
                 }
@@ -360,7 +368,9 @@ fn render_status_bar(app: &mut MidwayApp, ui: &mut egui::Ui) {
                     if language != i18n::language() {
                         app.set_language(language);
                     }
-                    ui.label(theme::caption(tr("Idioma", "Language")));
+                    if !compact {
+                        ui.label(theme::caption(tr("Idioma", "Language")));
+                    }
 
                     ui.add_space(space::S4);
                     let checking = matches!(app.app_update, AppUpdateState::Checking { manual: true, .. });
@@ -372,7 +382,17 @@ fn render_status_bar(app: &mut MidwayApp, ui: &mut egui::Ui) {
                     if ui.add_enabled(!app.app_update.is_busy(), egui::Button::new(label).small()).clicked() {
                         app.check_app_update(ui.ctx());
                     }
-                    ui.label(theme::caption(trf!("Versión {}", "Version {}", CURRENT_VERSION)));
+                    let version = trf!("Versión {}", "Version {}", CURRENT_VERSION);
+                    let whats_new = ui.small_button(tr("Novedades", "What's new"));
+                    if whats_new.clicked() {
+                        app.whats_new_open = true;
+                    }
+                    // Sin espacio para la version, queda al pasar el mouse por el boton
+                    if compact {
+                        whats_new.on_hover_text(version);
+                    } else {
+                        ui.label(theme::caption(version));
+                    }
 
                     if !app.pinned_items.is_empty() {
                         ui.add_space(space::S4);

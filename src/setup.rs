@@ -129,6 +129,9 @@ pub struct UiPrefs {
     // Build de cada heroe (por id de heroe): items en el orden en que se quieren conseguir
     #[serde(default)]
     pub builds: std::collections::BTreeMap<String, Vec<BuildItem>>,
+    // Version de la app que se abrio por ultima vez, para mostrar las novedades al actualizar
+    #[serde(default)]
+    pub last_version: Option<String>,
 }
 
 impl AppConfig {

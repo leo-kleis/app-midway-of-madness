@@ -13,6 +13,7 @@ pub mod shop_window;
 pub mod souvenirs;
 pub mod theme;
 pub mod updates;
+pub mod whats_new;
 pub mod widgets;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -145,6 +146,7 @@ pub struct MidwayApp {
     pub update: UpdateState,
     pub app_update: AppUpdateState,
     pub app_logo: egui::TextureHandle,
+    pub whats_new_open: bool,
     pub gsi_notice: GsiNotice,
     pub dataset: MidwayDataset,
     pub icons: IconCache,
@@ -304,6 +306,11 @@ impl MidwayApp {
             GsiNotice::Missing
         };
 
+        // Tras actualizar se abren solas una vez. Las versiones hasta la 0.7.0 no guardaban la suya:
+        // solo una instalacion nueva tiene las preferencias sin tocar
+        let is_new_install = prefs == UiPrefs::default();
+        let whats_new_open = !is_new_install && prefs.last_version.as_deref() != Some(updater::CURRENT_VERSION);
+
         let first_hero = dataset.heroes.keys().next().cloned();
         let first_item = first_hero
             .as_ref()
@@ -336,6 +343,7 @@ impl MidwayApp {
             update,
             app_update: spawn_app_update_check(ctx.clone(), false),
             app_logo: theme::app_logo_texture(ctx),
+            whats_new_open,
             gsi_notice,
             dataset,
             icons,
@@ -571,6 +579,7 @@ impl MidwayApp {
                 .collect(),
             checklist: self.checklist.clone(),
             builds: self.builds.clone(),
+            last_version: Some(updater::CURRENT_VERSION.to_owned()),
         }
     }
 
