@@ -8,7 +8,7 @@ use crate::models::{HeroPool, MidwayDataset, SouvenirEntry};
 use crate::i18n::tr;
 use crate::trf;
 use crate::tree::normalize_query;
-use crate::ui::ItemListLayout;
+use crate::ui::{ChecklistFilter, ItemListLayout};
 use crate::ui::checklist::paint_check;
 use crate::ui::detail::{hero_chip_grid, render_ability_paragraph};
 use crate::ui::icons::{IconCache, IconFrame, draw_icon_widget, paint_framed_icon};
@@ -36,6 +36,7 @@ pub struct SouvenirListContext<'a> {
     pub selected_id: Option<&'a str>,
     // Recuerdos obtenidos segun el checklist
     pub obtained: &'a BTreeSet<String>,
+    pub filter: ChecklistFilter,
     pub search_query: &'a str,
     pub layout: ItemListLayout,
 }
@@ -52,47 +53,65 @@ struct Section<'a> {
     key: &'static str,
     title: String,
     swatch: egui::Color32,
+    // Los que pasan el filtro de obtenidos
     entries: Vec<&'a SouvenirEntry>,
+    // Cuentas de la seccion antes de aplicar ese filtro
+    obtained: usize,
+    total: usize,
+}
+
+impl<'a> Section<'a> {
+    fn new(
+        key: &'static str,
+        title: String,
+        swatch: egui::Color32,
+        mut entries: Vec<&'a SouvenirEntry>,
+        ctx: &SouvenirListContext<'_>,
+    ) -> Self {
+        let is_obtained = |s: &SouvenirEntry| ctx.obtained.contains(&s.id);
+        let total = entries.len();
+        let obtained = entries.iter().filter(|s| is_obtained(s)).count();
+        entries.retain(|s| match ctx.filter {
+            ChecklistFilter::All => true,
+            ChecklistFilter::Pending => !is_obtained(s),
+            ChecklistFilter::Done => is_obtained(s),
+        });
+        sort_by_name(&mut entries);
+        Self { key, title, swatch, entries, obtained, total }
+    }
 }
 
 pub fn render_souvenir_list(ui: &mut egui::Ui, ctx: &mut SouvenirListContext<'_>) -> Option<String> {
     let query = normalize_query(ctx.search_query);
     let matches = |s: &&SouvenirEntry| query.is_empty() || s.search_key.contains(&query);
     let collect = |ids: &[String]| -> Vec<&SouvenirEntry> {
-        let mut entries: Vec<&SouvenirEntry> = ids
-            .iter()
-            .filter_map(|id| ctx.dataset.souvenirs.get(id))
-            .filter(matches)
-            .collect();
-        sort_by_name(&mut entries);
-        entries
+        ids.iter().filter_map(|id| ctx.dataset.souvenirs.get(id)).filter(matches).collect()
     };
 
     let sections = match ctx.active_hero {
         Some(hero) => vec![
-            Section {
-                key: "own",
-                title: trf!("Recuerdos de {}", "{} souvenirs", hero.name()),
-                swatch: color::PRIMARY,
-                entries: collect(&hero.souvenirs),
-            },
-            Section {
-                key: "flex",
-                title: tr("Recuerdos generales", "General souvenirs").to_owned(),
-                swatch: color::MUTED_FOREGROUND,
-                entries: collect(&hero.flex_souvenirs),
-            },
+            Section::new(
+                "own",
+                trf!("Recuerdos de {}", "{} souvenirs", hero.name()),
+                color::PRIMARY,
+                collect(&hero.souvenirs),
+                ctx,
+            ),
+            Section::new(
+                "flex",
+                tr("Recuerdos generales", "General souvenirs").to_owned(),
+                color::MUTED_FOREGROUND,
+                collect(&hero.flex_souvenirs),
+                ctx,
+            ),
         ],
-        None => {
-            let mut all: Vec<&SouvenirEntry> = ctx.dataset.souvenirs.values().filter(matches).collect();
-            sort_by_name(&mut all);
-            vec![Section {
-                key: "all",
-                title: tr("Todos los Recuerdos", "All souvenirs").to_owned(),
-                swatch: color::PRIMARY,
-                entries: all,
-            }]
-        }
+        None => vec![Section::new(
+            "all",
+            tr("Todos los Recuerdos", "All souvenirs").to_owned(),
+            color::PRIMARY,
+            ctx.dataset.souvenirs.values().filter(matches).collect(),
+            ctx,
+        )],
     };
 
     let mut clicked = None;
@@ -100,14 +119,14 @@ pub fn render_souvenir_list(ui: &mut egui::Ui, ctx: &mut SouvenirListContext<'_>
         .id_salt("souvenir_list_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if sections.iter().all(|s| s.entries.is_empty()) {
+            if sections.iter().all(|s| s.total == 0) {
                 ui.add_space(space::S4);
                 ui.label(theme::body(tr("Ningún Recuerdo coincide con la búsqueda.", "No souvenir matches the search.")));
                 ui.label(theme::caption(tr("Prueba con el nombre en español o en inglés.", "Try the name in English or Spanish.")));
                 return;
             }
             for section in &sections {
-                if section.entries.is_empty() {
+                if section.total == 0 {
                     continue;
                 }
                 if let Some(id) = render_section(ui, ctx, section) {
@@ -131,11 +150,19 @@ fn render_section(ui: &mut egui::Ui, ctx: &mut SouvenirListContext<'_>, section:
             let (swatch, _) = ui.allocate_exact_size(Vec2::splat(SWATCH_SIZE), Sense::hover());
             ui.painter().rect_filled(swatch, 1.0, section.swatch);
             ui.label(theme::strong(&section.title, size::BODY_SM));
-            let obtained = section.entries.iter().filter(|s| ctx.obtained.contains(&s.id)).count();
-            ui.label(theme::caption(trf!("{} de {} obtenidos", "{} of {} obtained", obtained, section.entries.len())));
+            ui.label(theme::caption(trf!("{} de {} obtenidos", "{} of {} obtained", section.obtained, section.total)));
         })
         .body(|ui| {
             ui.add_space(space::S1);
+            // La seccion solo queda vacia por el filtro: sin resultados de busqueda no se dibuja
+            if section.entries.is_empty() {
+                ui.label(theme::caption(if ctx.filter == ChecklistFilter::Pending {
+                    tr("No te falta ninguno.", "None missing.")
+                } else {
+                    tr("Todavía no tienes ninguno.", "None obtained yet.")
+                }));
+                return;
+            }
             clicked = match ctx.layout {
                 ItemListLayout::Grid => render_grid(ui, ctx, &section.entries),
                 ItemListLayout::List => render_rows(ui, ctx, &section.entries),

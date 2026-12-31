@@ -189,6 +189,8 @@ pub struct MidwayApp {
     // Jugadores de cada partida vista (datos publicos de OpenDota), por id del registro
     pub match_players: HashMap<String, PlayersState>,
     pub selected_souvenir_id: Option<String>,
+    // Filtro por marca de obtenido en el catalogo, aparte del que usa el checklist
+    pub souvenir_filter: ChecklistFilter,
 
     // Estado del overlay sobre el juego
     pub overlay_visible: bool,
@@ -368,6 +370,7 @@ impl MidwayApp {
             match_search: String::new(),
             match_players: HashMap::new(),
             selected_souvenir_id: first_souvenir,
+            souvenir_filter: ChecklistFilter::All,
             overlay_visible: false,
             shop_active,
             shop_reading,

@@ -18,7 +18,7 @@ use crate::setup::Language;
 use crate::trf;
 use crate::ui::updates::{AppUpdateState, UpdateState};
 use crate::updater::CURRENT_VERSION;
-use crate::ui::{CatalogTab, GsiNotice, ItemListLayout, MainView, MidwayApp, OVERLAY_OPACITY_RANGE};
+use crate::ui::{CatalogTab, ChecklistFilter, GsiNotice, ItemListLayout, MainView, MidwayApp, OVERLAY_OPACITY_RANGE};
 
 const APP_LOGO_SIZE: f32 = 24.0;
 const STATUS_BAR_ROOMY_W: f32 = 1200.0;
@@ -693,6 +693,21 @@ fn render_catalog(app: &mut MidwayApp, ui: &mut egui::Ui) {
                     });
                 }
             });
+            if app.catalog_tab == CatalogTab::Souvenirs {
+                ui.add_space(space::S2);
+                ui.horizontal(|ui| {
+                    tabs(
+                        ui,
+                        TabStyle::Segmented,
+                        &[
+                            (tr("Todos", "All"), ChecklistFilter::All),
+                            (tr("Faltan", "Missing"), ChecklistFilter::Pending),
+                            (tr("Obtenidos", "Obtained"), ChecklistFilter::Done),
+                        ],
+                        &mut app.souvenir_filter,
+                    );
+                });
+            }
             ui.add_space(space::S3);
 
             if app.catalog_tab == CatalogTab::Souvenirs {
@@ -703,6 +718,7 @@ fn render_catalog(app: &mut MidwayApp, ui: &mut egui::Ui) {
                     active_hero,
                     selected_id: app.selected_souvenir_id.as_deref(),
                     obtained: &obtained,
+                    filter: app.souvenir_filter,
                     search_query: &app.item_search,
                     layout: app.main_list_layout,
                 };
